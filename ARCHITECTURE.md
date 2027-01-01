@@ -145,3 +145,8 @@ All active wallpaper packages—including the bundled `assets/demo/` package mat
 ### 3. Safe Deletion
 - `WallpaperRepository.deletePackage(id)` refuses to delete the built-in demo, removes `wallpapers/<id>/` (including `properties.json`), and—if the deleted package was active—automatically switches `active_wallpaper_id` back to the built-in demo so `ReactiveWallpaperService` reloads cleanly without a missing-file state.
 
+
+### 5. Opt-In Media Session & Microphone Reactivity
+- **Media Metadata (`MediaSessionObserver` + `NowPlayingNotificationListener`)**: Disabled by default (`EngineSettingsStore`). When opted in and granted Notification Listener access, `MediaSessionObserver` listens to `MediaSessionManager` for active playback (`title`, `artist`, `packageName`, `isPlaying`, `positionMs`, `durationMs`, downscaled `artworkDataUrl` / `appIconDataUrl`, and optional local `.lrc`/`.json` timed lyrics from `LyricsCache`).
+- **Microphone Spectrum (`MicSpectrumController`)**: Disabled by default and gated behind `RECORD_AUDIO` + user opt-in. Uses `AudioRecord` (16 kHz mono) with a lightweight 24-bin Goertzel/EMA analyzer on a background thread.
+- **Strict Battery Guardrails**: Both `MicSpectrumController` and `MediaSessionObserver` (including its 1 Hz progress ticker) are immediately stopped on `onVisibilityChanged(false)`, `Intent.ACTION_SCREEN_OFF`, `onSurfaceDestroyed`, and `onDestroy`.

@@ -40,21 +40,43 @@ data class PowerState(
     }
 }
 
+data class LyricLine(
+    val timeMs: Long,
+    val text: String
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("timeMs", timeMs)
+        put("text", text)
+    }
+}
+
 data class MediaState(
     val isPlaying: Boolean = false,
     val title: String = "",
     val artist: String = "",
-    val accentColor: String? = null
+    val packageName: String = "",
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val artworkDataUrl: String? = null,
+    val appIconDataUrl: String? = null,
+    val accentColor: String? = null,
+    val lyrics: List<LyricLine> = emptyList()
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("isPlaying", isPlaying)
         put("title", title)
         put("artist", artist)
-        if (accentColor != null) {
-            put("accentColor", accentColor)
-        } else {
-            put("accentColor", JSONObject.NULL)
+        put("packageName", packageName)
+        put("positionMs", positionMs)
+        put("durationMs", durationMs)
+        put("artworkDataUrl", artworkDataUrl ?: JSONObject.NULL)
+        put("appIconDataUrl", appIconDataUrl ?: JSONObject.NULL)
+        put("accentColor", accentColor ?: JSONObject.NULL)
+        val lyricsArr = org.json.JSONArray()
+        for (line in lyrics) {
+            lyricsArr.put(line.toJson())
         }
+        put("lyrics", lyricsArr)
     }
 }
 

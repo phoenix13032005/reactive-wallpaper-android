@@ -1,7 +1,10 @@
 package com.reactivewallpaper.engine
 
 import android.app.Presentation
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Color
 import android.hardware.display.DisplayManager
@@ -80,10 +83,52 @@ class ReactiveWallpaperService : WallpaperService() {
 
         private var lastPointer = PointerState()
         private var lastGyro = GyroState()
+        private var lastMedia = MediaState()
+        private var audioAvailable = false
+
+        private val settingsStore by lazy { EngineSettingsStore(this@ReactiveWallpaperService) }
 
         private var virtualDisplay: VirtualDisplay? = null
         private var presentation: Presentation? = null
         private var webView: WebView? = null
+
+        private val mediaSessionObserver by lazy {
+            MediaSessionObserver(this@ReactiveWallpaperService) { media ->
+                lastMedia = media
+                if (isEngineVisible && !isFallbackMode) {
+                    bridge.dispatchMediaChange(media)
+                }
+            }
+        }
+
+        private val micSpectrumController by lazy {
+            MicSpectrumController(
+                context = this@ReactiveWallpaperService,
+                onSpectrum = { bins, rms ->
+                    audioAvailable = true
+                    if (isEngineVisible && !isFallbackMode) {
+                        bridge.dispatchAudioSpectrum(bins = bins, available = true, rms = rms, source = "mic")
+                    }
+                },
+                onUnavailable = {
+                    audioAvailable = false
+                    if (isEngineVisible && !isFallbackMode) {
+                        bridge.dispatchAudioSpectrum(bins = FloatArray(24), available = false, rms = 0f, source = "none")
+                    }
+                }
+            )
+        }
+
+        private val screenOffReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                    micSpectrumController.stop()
+                    mediaSessionObserver.stop()
+                    tiltSensorController.stop()
+                    audioAvailable = false
+                }
+            }
+        }
 
         private val preferenceListener =
             android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -113,6 +158,8 @@ class ReactiveWallpaperService : WallpaperService() {
                     darkMode = isDarkMode,
                     pointer = lastPointer,
                     gyro = lastGyro,
+                    media = lastMedia,
+                    audioAvailable = audioAvailable,
                     properties = if (pkg != null) repository.getProperties(pkg.manifest) else emptyMap()
                 )
             },
@@ -138,6 +185,7 @@ class ReactiveWallpaperService : WallpaperService() {
             repository.registerActiveWallpaperListener(preferenceListener)
             setTouchEventsEnabled(isPointerEnabled())
             activeEngines.add(this)
+            registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
         }
 
         override fun onSurfaceChanged(
@@ -189,9 +237,18 @@ class ReactiveWallpaperService : WallpaperService() {
                 if (isGyroEnabled()) {
                     tiltSensorController.start()
                 }
+                if (settingsStore.isMediaMetadataEnabled()) {
+                    mediaSessionObserver.start()
+                }
+                if (settingsStore.isMicReactivityEnabled()) {
+                    micSpectrumController.start()
+                }
                 bridge.dispatchVisibility(true)
             } else {
                 tiltSensorController.stop()
+                micSpectrumController.stop()
+                mediaSessionObserver.stop()
+                audioAvailable = false
                 bridge.dispatchVisibility(false)
                 webView?.onPause()
                 webView?.pauseTimers()
@@ -237,6 +294,8 @@ class ReactiveWallpaperService : WallpaperService() {
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             tiltSensorController.stop()
+            micSpectrumController.stop()
+            mediaSessionObserver.stop()
             teardownWebHost()
             super.onSurfaceDestroyed(holder)
         }
@@ -245,7 +304,12 @@ class ReactiveWallpaperService : WallpaperService() {
             isDestroyed = true
             activeEngines.remove(this)
             repository.unregisterActiveWallpaperListener(preferenceListener)
+            try {
+                unregisterReceiver(screenOffReceiver)
+            } catch (_: Throwable) {}
             tiltSensorController.stop()
+            micSpectrumController.stop()
+            mediaSessionObserver.stop()
             teardownWebHost()
             fallbackRenderer.release()
             mainHandler.removeCallbacksAndMessages(null)

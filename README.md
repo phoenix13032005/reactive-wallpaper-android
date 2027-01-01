@@ -28,3 +28,7 @@ python3 scripts/package_wallpapers.py
 ```bash
 ./gradlew testDebugUnitTest assembleDebug
 ```
+
+## Opt-In Media & Audio Reactivity
+- **Now-Playing Metadata**: Enable **Now-Playing Metadata** in the app and grant Notification Listener access so Android's `MediaSessionManager` can surface active track info, artwork, and progress in `chronicle-oscilloscope`.
+- **Microphone Reactivity**: Enable **Microphone Reactivity** and grant `RECORD_AUDIO` for live spectrum-driven oscilloscope ribbons (automatically paused when hidden or screen-off).

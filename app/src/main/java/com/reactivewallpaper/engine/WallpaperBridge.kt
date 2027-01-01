@@ -164,11 +164,18 @@ class WallpaperBridge(
         dispatchRaw("media", media.toJson().toString())
     }
 
-    fun dispatchAudioSpectrum(bins: FloatArray, available: Boolean = true) {
+    fun dispatchAudioSpectrum(
+        bins: FloatArray,
+        available: Boolean = true,
+        rms: Float = 0f,
+        source: String = if (available) "mic" else "none"
+    ) {
         val arr = org.json.JSONArray()
         for (b in bins) arr.put(b.toDouble())
         val obj = JSONObject().apply {
             put("available", available)
+            put("rms", rms.toDouble())
+            put("source", source)
             put("bins", arr)
         }
         dispatchRaw("audio", obj.toString())

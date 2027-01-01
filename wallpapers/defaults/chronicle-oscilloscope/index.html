@@ -20,7 +20,7 @@
             visible: true, targetFps: 60, darkMode: true,
             pointer: { x: 0.5, y: 0.5, phase: "up" },
             power: { isPowerSaveMode: false, thermalStatus: "nominal" },
-            media: { isPlaying: false, title: "", artist: "" },
+            media: { isPlaying: false, title: "", artist: "", packageName: "", positionMs: 0, durationMs: 0, lyrics: [] },
             audioAvailable: false,
             properties: {}
           };
@@ -44,13 +44,17 @@
       let darkMode = !!state.darkMode;
       let lowPower = !!(state.power && (state.power.isPowerSaveMode || (state.power.thermalStatus && state.power.thermalStatus !== "nominal")));
       let audioAvailable = !!state.audioAvailable;
-      let mediaState = state.media || { isPlaying: false, title: "", artist: "" };
+      let mediaState = state.media || { isPlaying: false, title: "", artist: "", positionMs: 0, durationMs: 0, lyrics: [] };
 
       const props = {
         showClock: true,
         gridOpacity: 0.45,
         ribbonCount: 3,
-        editorialTheme: "Matte Black"
+        editorialTheme: "Matte Black",
+        showMediaCard: true,
+        audioSource: "auto",
+        lyricsMode: "kineticPop",
+        lyricAccentColor: "#ccdf92"
       };
 
       function applyProperties(p) {
@@ -59,11 +63,47 @@
         if (typeof p.gridOpacity === "number" && isFinite(p.gridOpacity)) props.gridOpacity = Math.max(0, Math.min(1, p.gridOpacity));
         if (typeof p.ribbonCount === "number" && isFinite(p.ribbonCount)) props.ribbonCount = Math.max(1, Math.min(6, Math.round(p.ribbonCount)));
         if (typeof p.editorialTheme === "string") props.editorialTheme = p.editorialTheme;
+        if (typeof p.showMediaCard === "boolean") props.showMediaCard = p.showMediaCard;
+        if (typeof p.audioSource === "string") props.audioSource = p.audioSource;
+        if (typeof p.lyricsMode === "string") props.lyricsMode = p.lyricsMode;
+        if (typeof p.lyricAccentColor === "string") props.lyricAccentColor = p.lyricAccentColor;
       }
       applyProperties(state.properties);
 
       const pointer = { x: 0.5, y: 0.5, active: false };
       let cursorSmooth = 0.5;
+      let mediaFade = 0;
+      let activeLyricIdx = -1;
+      let lyricTransition = 0;
+
+      const artImg = new Image();
+      let artUrl = "";
+      let artReady = false;
+      artImg.onload = function () { artReady = true; };
+      artImg.onerror = function () { artReady = false; };
+
+      const appIconImg = new Image();
+      let appIconUrl = "";
+      let appIconReady = false;
+      appIconImg.onload = function () { appIconReady = true; };
+      appIconImg.onerror = function () { appIconReady = false; };
+
+      function syncMediaImages(m) {
+        const nextArt = (m && m.artworkDataUrl) ? m.artworkDataUrl : "";
+        if (nextArt !== artUrl) {
+          artUrl = nextArt;
+          artReady = false;
+          if (artUrl) artImg.src = artUrl;
+        }
+        const nextIcon = (m && m.appIconDataUrl) ? m.appIconDataUrl : "";
+        if (nextIcon !== appIconUrl) {
+          appIconUrl = nextIcon;
+          appIconReady = false;
+          if (appIconUrl) appIconImg.src = appIconUrl;
+        }
+      }
+      syncMediaImages(mediaState);
+
       const BIN_COUNT = 24;
       const binsSmooth = new Float32Array(BIN_COUNT);
       const binsTarget = new Float32Array(BIN_COUNT);
@@ -82,12 +122,29 @@
 
       function getSheetPalette() {
         if (props.editorialTheme === "Warm Beige") {
-          return { bg: "#ece5d5", ink: "#1f1d1a", muted: "rgba(31,29,26,0.45)", accent: "#b84a27", grid: "rgba(31,29,26," };
+          return { bg: "#ece5d5", ink: "#1f1d1a", muted: "rgba(31,29,26,0.45)", accent: "#b84a27", grid: "rgba(31,29,26,", cardBg: "rgba(31,29,26,0.06)" };
         }
         if (props.editorialTheme === "Off-White Archival" || (!darkMode && props.editorialTheme === "Matte Black")) {
-          return { bg: "#f4f3ef", ink: "#141619", muted: "rgba(20,22,25,0.46)", accent: "#2563eb", grid: "rgba(20,22,25," };
+          return { bg: "#f4f3ef", ink: "#141619", muted: "rgba(20,22,25,0.46)", accent: "#2563eb", grid: "rgba(20,22,25,", cardBg: "rgba(20,22,25,0.06)" };
         }
-        return { bg: "#0e0e10", ink: "#ecece8", muted: "rgba(236,236,232,0.48)", accent: "#ccdf92", grid: "rgba(236,236,232," };
+        return { bg: "#0e0e10", ink: "#ecece8", muted: "rgba(236,236,232,0.48)", accent: "#ccdf92", grid: "rgba(236,236,232,", cardBg: "rgba(236,236,232,0.07)" };
+      }
+
+      function formatMs(ms) {
+        const totalSec = Math.max(0, Math.floor((ms || 0) / 1000));
+        const m = Math.floor(totalSec / 60);
+        const s = totalSec % 60;
+        return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+      }
+
+      function findLyricIndex(lyrics, posMs) {
+        if (!Array.isArray(lyrics) || lyrics.length === 0) return -1;
+        let idx = -1;
+        for (let i = 0; i < lyrics.length; i++) {
+          if (lyrics[i].timeMs <= posMs) idx = i;
+          else break;
+        }
+        return idx;
       }
 
       let rafId = null, lastTs = 0;
@@ -104,8 +161,25 @@
         const t = ts * 0.001;
 
         cursorSmooth += ((pointer.active ? pointer.x : 0.5) - cursorSmooth) * Math.min(1, dtSec * 8);
+
+        const hasMedia = !!(mediaState && mediaState.title);
+        const mediaPlaying = !!(mediaState && mediaState.isPlaying);
+        mediaFade += (((props.showMediaCard && hasMedia) ? 1 : 0) - mediaFade) * Math.min(1, dtSec * 6);
+
+        const useMic = (props.audioSource === "mic" || props.audioSource === "auto") && audioAvailable;
+        const useEnvelope = !useMic && props.audioSource !== "off" && mediaPlaying;
+
         for (let i = 0; i < BIN_COUNT; i++) {
-          const tgt = audioAvailable ? binsTarget[i] : (0.15 + 0.12 * Math.sin(t * 1.4 + i * 0.55));
+          let tgt = 0.08;
+          if (useMic) {
+            tgt = binsTarget[i];
+          } else if (useEnvelope) {
+            const beat = 0.5 + 0.5 * Math.sin(t * 4.2 + i * 0.35);
+            const harmonic = 0.5 + 0.5 * Math.cos(t * 2.1 - i * 0.6);
+            tgt = 0.18 + 0.32 * beat * harmonic;
+          } else if (props.audioSource !== "off") {
+            tgt = 0.12 + 0.09 * Math.sin(t * 1.4 + i * 0.55);
+          }
           binsSmooth[i] += (tgt - binsSmooth[i]) * Math.min(1, dtSec * 10);
         }
 
@@ -119,125 +193,198 @@
 
         // Micro-grid drafting sheet
         if (props.gridOpacity > 0.01) {
-          ctx.strokeStyle = pal.grid + (props.gridOpacity * 0.14).toFixed(3) + ")";
+          ctx.strokeStyle = pal.grid + (0.08 * props.gridOpacity).toFixed(3) + ")";
           ctx.lineWidth = 1;
           ctx.beginPath();
-          for (let x = gridStep; x < width; x += gridStep) {
+          for (let x = 0; x <= width; x += gridStep) {
             ctx.moveTo(x + 0.5, 0);
             ctx.lineTo(x + 0.5, height);
           }
-          for (let y = gridStep; y < height; y += gridStep) {
+          for (let y = 0; y <= height; y += gridStep) {
             ctx.moveTo(0, y + 0.5);
             ctx.lineTo(width, y + 0.5);
           }
           ctx.stroke();
         }
 
-        // Editorial margins & crosshairs
-        const pad = Math.min(width, height) * 0.07;
-        ctx.strokeStyle = pal.grid + (0.16 + props.gridOpacity * 0.22).toFixed(3) + ")";
+        const centerY = height * 0.52;
+        const scrubX = cursorSmooth * width;
+
+        // Center scrub line
+        ctx.strokeStyle = pal.muted;
         ctx.lineWidth = 1;
-        ctx.strokeRect(pad, pad, width - pad * 2, height - pad * 2);
+        ctx.setLineDash([3, 5]);
+        ctx.beginPath();
+        ctx.moveTo(scrubX, height * 0.18);
+        ctx.lineTo(scrubX, height * 0.86);
+        ctx.stroke();
+        ctx.setLineDash([]);
 
-        // Hairline Bezier waveform ribbons
-        const centerY = height * 0.56;
-        const ampMax = height * 0.16;
-        const count = props.ribbonCount;
-        const samples = lowPower ? 36 : 64;
-
-        for (let r = 0; r < count; r++) {
+        // Oscilloscope ribbons
+        const ribbons = props.ribbonCount;
+        const maxAmp = Math.min(height * 0.16, 130);
+        for (let r = 0; r < ribbons; r++) {
           const isPrimary = r === 0;
-          const phaseShift = r * 0.75 + cursorSmooth * Math.PI * 2;
-          const yOffset = (r - (count - 1) * 0.5) * 18;
-
+          const yOffset = (r - (ribbons - 1) * 0.5) * 26;
+          ctx.strokeStyle = isPrimary ? pal.accent : pal.muted;
+          ctx.lineWidth = isPrimary ? 1.8 : 1.0;
           ctx.beginPath();
-          for (let s = 0; s <= samples; s++) {
-            const u = s / samples;
-            const x = pad + u * (width - pad * 2);
+
+          const steps = 96;
+          for (let s = 0; s <= steps; s++) {
+            const u = s / steps;
+            const x = u * width;
             const binIdx = Math.min(BIN_COUNT - 1, Math.floor(u * BIN_COUNT));
-            const env = Math.sin(u * Math.PI);
-            const wave = Math.sin(u * Math.PI * (3 + r) + t * (1.2 + r * 0.25) + phaseShift)
-                       * (0.35 + binsSmooth[binIdx] * (isPrimary ? 1.35 : 0.75))
-                       * env * ampMax;
-            const y = centerY + yOffset + wave;
+            const energy = binsSmooth[binIdx];
+            const distCursor = Math.abs(u - cursorSmooth);
+            const focusBoost = 1 + Math.max(0, 1 - distCursor * 4.5) * 0.85;
+            const wave = Math.sin(u * Math.PI * (3 + r * 1.4) + t * (1.8 + r * 0.35))
+                       * Math.cos(u * Math.PI * 2 - t * 0.7);
+            const y = centerY + yOffset + wave * maxAmp * energy * focusBoost;
             if (s === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
-          ctx.strokeStyle = isPrimary ? pal.accent : pal.muted;
-          ctx.lineWidth = isPrimary ? 1.6 : 0.9;
           ctx.stroke();
         }
 
-        // Scrubbing phase cursor crosshair
-        const cursorX = pad + cursorSmooth * (width - pad * 2);
-        ctx.strokeStyle = pal.accent;
-        ctx.lineWidth = 0.85;
-        ctx.beginPath();
-        ctx.moveTo(cursorX, pad);
-        ctx.lineTo(cursorX, height - pad);
-        ctx.stroke();
-
-        // Tabular typographic clock
+        // Tabular editorial clock & metadata
+        const padX = Math.max(24, width * 0.07);
         if (props.showClock) {
           const hh = String(now.getHours()).padStart(2, "0");
           const mm = String(now.getMinutes()).padStart(2, "0");
           const ss = String(now.getSeconds()).padStart(2, "0");
-          const timeStr = lowPower ? (hh + ":" + mm) : (hh + ":" + mm + ":" + ss);
-
           ctx.fillStyle = pal.ink;
-          ctx.font = "500 " + Math.round(Math.min(width * 0.14, 68)) + "px ui-monospace, SFMono-Regular, Menlo, monospace";
+          ctx.font = "600 " + Math.round(Math.min(width * 0.13, 64)) + "px ui-monospace, SFMono-Regular, Menlo, monospace";
           ctx.textBaseline = "top";
-          ctx.fillText(timeStr, pad + 14, pad + 18);
+          ctx.fillText(hh + ":" + mm, padX, height * 0.1);
 
           ctx.fillStyle = pal.muted;
-          ctx.font = "400 11px ui-monospace, SFMono-Regular, Menlo, monospace";
-          const telemetry = "CH-01  " + (audioAvailable ? "SYNC/AUDIO" : "SYNC/LFO") + (lowPower ? "  [ECO]" : "");
-          ctx.fillText(telemetry, pad + 16, pad + 18 + Math.min(width * 0.14, 68) + 10);
+          ctx.font = "500 12px ui-monospace, SFMono-Regular, Menlo, monospace";
+          const sourceTag = useMic ? "MIC" : (useEnvelope ? "ENV · DRM/MIC OFF" : "IDLE");
+          ctx.fillText("SEC " + ss + "  ·  " + sourceTag, padX, height * 0.1 + Math.min(width * 0.13, 64) + 10);
         }
 
-        // Non-intrusive media state tick
-        if (mediaState && mediaState.isPlaying && mediaState.title) {
+        // Kinetic Lyrics Renderer
+        const lyrics = (mediaState && Array.isArray(mediaState.lyrics)) ? mediaState.lyrics : [];
+        if (props.lyricsMode !== "off" && lyrics.length > 0 && mediaPlaying) {
+          const nextIdx = findLyricIndex(lyrics, mediaState.positionMs || 0);
+          if (nextIdx !== activeLyricIdx) {
+            activeLyricIdx = nextIdx;
+            lyricTransition = 0;
+          }
+          lyricTransition = Math.min(1, lyricTransition + dtSec * 4.5);
+
+          if (activeLyricIdx >= 0 && activeLyricIdx < lyrics.length) {
+            const lineText = lyrics[activeLyricIdx].text || "";
+            const words = lineText.split(/\s+/).filter(Boolean);
+            const lyricY = height * 0.72;
+            ctx.save();
+            ctx.font = "600 " + Math.round(Math.min(width * 0.052, 24)) + "px ui-sans-serif, system-ui, sans-serif";
+            ctx.textBaseline = "middle";
+            ctx.fillStyle = props.lyricAccentColor || pal.accent;
+
+            let cursorX = padX;
+            const maxLineWidth = width - padX * 2;
+            for (let w = 0; w < words.length; w++) {
+              const word = words[w] + (w < words.length - 1 ? " " : "");
+              const wordW = ctx.measureText(word).width;
+              if (cursorX + wordW > padX + maxLineWidth) break;
+
+              const stagger = Math.max(0, Math.min(1, (lyricTransition - w * 0.06) * 1.6));
+              const spring = props.lyricsMode === "kineticPop"
+                ? (1 + Math.sin(stagger * Math.PI) * 0.14)
+                : 1;
+              const driftY = props.lyricsMode === "drift"
+                ? (1 - stagger) * 10
+                : (1 - stagger) * 6;
+
+              ctx.globalAlpha = stagger;
+              ctx.save();
+              ctx.translate(cursorX + wordW * 0.5, lyricY + driftY);
+              ctx.scale(spring, spring);
+              ctx.fillText(word, -wordW * 0.5, 0);
+              ctx.restore();
+              cursorX += wordW;
+            }
+            ctx.restore();
+          }
+        }
+
+        // Compact Now Playing Strip
+        if (mediaFade > 0.02) {
+          ctx.save();
+          ctx.globalAlpha = mediaFade;
+          const stripW = width - padX * 2;
+          const stripH = 54;
+          const stripY = height * 0.84;
+
+          ctx.fillStyle = pal.cardBg;
+          ctx.fillRect(padX, stripY, stripW, stripH);
+          ctx.strokeStyle = pal.muted;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(padX + 0.5, stripY + 0.5, stripW - 1, stripH - 1);
+
+          let textX = padX + 12;
+          if (artReady) {
+            ctx.drawImage(artImg, padX + 8, stripY + 8, 38, 38);
+            textX = padX + 56;
+          }
+
+          if (appIconReady) {
+            ctx.drawImage(appIconImg, padX + stripW - 26, stripY + 10, 16, 16);
+          }
+
+          ctx.fillStyle = pal.ink;
+          ctx.font = "600 13px ui-monospace, SFMono-Regular, Menlo, monospace";
+          ctx.textBaseline = "top";
+          const titleText = (mediaState.title || "").slice(0, 34);
+          ctx.fillText(titleText, textX, stripY + 10);
+
           ctx.fillStyle = pal.muted;
-          ctx.font = "400 11px ui-monospace, SFMono-Regular, Menlo, monospace";
-          ctx.textBaseline = "bottom";
-          const label = ("▶ " + mediaState.title + (mediaState.artist ? " — " + mediaState.artist : "")).slice(0, 42);
-          ctx.fillText(label, pad + 14, height - pad - 14);
+          ctx.font = "500 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+          const tickText = formatMs(mediaState.positionMs) + " / " + formatMs(mediaState.durationMs);
+          ctx.fillText((mediaState.artist ? mediaState.artist.slice(0, 22) + " · " : "") + tickText, textX, stripY + 28);
+
+          // Progress bar
+          const dur = mediaState.durationMs > 0 ? mediaState.durationMs : 1;
+          const prog = Math.max(0, Math.min(1, (mediaState.positionMs || 0) / dur));
+          ctx.fillStyle = pal.accent;
+          ctx.fillRect(padX, stripY + stripH - 2, stripW * prog, 2);
+          ctx.restore();
         }
       }
 
-      function startLoop() { if (!visible || rafId !== null) return; lastTs = 0; rafId = requestAnimationFrame(render); }
-      function stopLoop() { if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; } }
-
-      bridge.onVisibilityChange(function (v) { visible = !!v; if (visible) startLoop(); else stopLoop(); });
+      bridge.onVisibilityChange(function (v) {
+        visible = !!v;
+        if (visible && !rafId) { lastTs = 0; rafId = requestAnimationFrame(render); }
+        else if (!visible && rafId) { cancelAnimationFrame(rafId); rafId = null; }
+      });
       bridge.onPointer(function (p) {
         if (!p) return;
         pointer.x = typeof p.x === "number" ? p.x : pointer.x;
         pointer.y = typeof p.y === "number" ? p.y : pointer.y;
         pointer.active = p.phase !== "up";
       });
-      bridge.onThemeChange(function (isDark) { darkMode = !!isDark; });
+      bridge.onThemeChange(function (d) { darkMode = !!d; });
       bridge.onPowerChange(function (pw) {
-        if (!pw) return;
-        lowPower = !!(pw.isPowerSaveMode || (pw.thermalStatus && pw.thermalStatus !== "nominal"));
+        lowPower = !!(pw && (pw.isPowerSaveMode || (pw.thermalStatus && pw.thermalStatus !== "nominal")));
       });
       bridge.onMediaChange(function (m) {
-        mediaState = m || { isPlaying: false, title: "", artist: "" };
+        mediaState = m || mediaState;
+        syncMediaImages(mediaState);
       });
-      bridge.onAudioSpectrum(function (payload) {
-        if (!payload || !Array.isArray(payload.bins) || payload.bins.length === 0) {
-          audioAvailable = false;
-          return;
-        }
-        audioAvailable = payload.available !== false;
-        const bins = payload.bins;
-        for (let i = 0; i < BIN_COUNT; i++) {
-          const idx = Math.min(bins.length - 1, Math.floor((i / BIN_COUNT) * bins.length));
-          binsTarget[i] = Math.max(0, Math.min(1, bins[idx]));
+      bridge.onAudioSpectrum(function (a) {
+        if (!a) return;
+        audioAvailable = !!a.available;
+        if (Array.isArray(a.bins)) {
+          for (let i = 0; i < Math.min(BIN_COUNT, a.bins.length); i++) {
+            binsTarget[i] = Math.max(0, Math.min(1, a.bins[i]));
+          }
         }
       });
       bridge.onPropertiesChange(applyProperties);
 
-      if (visible) startLoop();
+      if (visible) rafId = requestAnimationFrame(render);
     })();
   </script>
 </body>

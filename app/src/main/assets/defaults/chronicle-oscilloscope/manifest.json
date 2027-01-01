@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "chronicle-oscilloscope",
   "name": "Chronicle Oscilloscope",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": {
     "name": "Reactive Wallpaper Engine",
     "url": "https://github.com/phoenix13032005/reactive-wallpaper-android"
@@ -56,6 +56,32 @@
       "type": "select",
       "default": "Matte Black",
       "options": ["Matte Black", "Off-White Archival", "Warm Beige"]
+    },
+    {
+      "key": "showMediaCard",
+      "label": "Now Playing Strip",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "audioSource",
+      "label": "Audio Source",
+      "type": "select",
+      "default": "auto",
+      "options": ["auto", "mic", "mediaEnvelope", "off"]
+    },
+    {
+      "key": "lyricsMode",
+      "label": "Kinetic Lyrics",
+      "type": "select",
+      "default": "kineticPop",
+      "options": ["off", "kineticPop", "drift"]
+    },
+    {
+      "key": "lyricAccentColor",
+      "label": "Lyric Accent",
+      "type": "color",
+      "default": "#ccdf92"
     }
   ]
 }

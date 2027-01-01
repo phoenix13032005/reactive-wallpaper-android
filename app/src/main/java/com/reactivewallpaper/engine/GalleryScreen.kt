@@ -85,6 +85,7 @@ fun GalleryScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            ReactivitySettingsCard()
             if (importError != null) {
                 Card(
                     modifier = Modifier
