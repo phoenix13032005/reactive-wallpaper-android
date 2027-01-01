@@ -83,6 +83,7 @@ class ReactiveWallpaperService : WallpaperService() {
 
         private var lastPointer = PointerState()
         private var lastGyro = GyroState()
+        private var lastPower = readCurrentPowerState()
         private var lastMedia = MediaState()
         private var audioAvailable = false
 
@@ -91,6 +92,53 @@ class ReactiveWallpaperService : WallpaperService() {
         private var virtualDisplay: VirtualDisplay? = null
         private var presentation: Presentation? = null
         private var webView: WebView? = null
+
+        private fun readCurrentPowerState(): PowerState {
+            val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            val bm = getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager
+            val level = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                ?.takeIf { it in 0..100 } ?: 100
+            val charging = bm?.isCharging ?: false
+            val powerSave = pm?.isPowerSaveMode ?: false
+            return PowerState(
+                isPowerSaveMode = powerSave,
+                thermalStatus = "nominal",
+                batteryLevel = level,
+                isCharging = charging
+            )
+        }
+
+        private val powerReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (isDestroyed) return
+                val level = if (intent?.action == Intent.ACTION_BATTERY_CHANGED) {
+                    val raw = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100)
+                    if (raw >= 0 && scale > 0) ((raw * 100f) / scale).toInt().coerceIn(0, 100) else lastPower.batteryLevel
+                } else {
+                    readCurrentPowerState().batteryLevel
+                }
+                val status = intent?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
+                val charging = if (intent?.action == Intent.ACTION_BATTERY_CHANGED) {
+                    status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                        status == android.os.BatteryManager.BATTERY_STATUS_FULL
+                } else {
+                    readCurrentPowerState().isCharging
+                }
+                val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                val nextPower = lastPower.copy(
+                    isPowerSaveMode = pm?.isPowerSaveMode ?: lastPower.isPowerSaveMode,
+                    batteryLevel = level,
+                    isCharging = charging
+                )
+                if (nextPower != lastPower) {
+                    lastPower = nextPower
+                    if (isEngineVisible && !isFallbackMode) {
+                        bridge.dispatchPowerChange(nextPower)
+                    }
+                }
+            }
+        }
 
         private val mediaSessionObserver by lazy {
             MediaSessionObserver(this@ReactiveWallpaperService) { media ->
@@ -170,6 +218,7 @@ class ReactiveWallpaperService : WallpaperService() {
                     darkMode = isDarkMode,
                     pointer = lastPointer,
                     gyro = lastGyro,
+                    power = lastPower,
                     media = lastMedia,
                     audioAvailable = audioAvailable,
                     properties = if (pkg != null) repository.getProperties(pkg.manifest) else emptyMap()
@@ -178,26 +227,110 @@ class ReactiveWallpaperService : WallpaperService() {
             onJsError = { message ->
                 Log.e(TAG, "JS runtime error reported: $message")
                 handlePackageRuntimeFailure()
+            },
+            onAction = { action ->
+                handleBridgeAction(action)
             }
         )
 
         private val tiltSensorController by lazy {
-            TiltSensorController(this@ReactiveWallpaperService) { gyro ->
-                lastGyro = gyro
-                if (isEngineVisible && !isFallbackMode && isGyroEnabled()) {
-                    bridge.dispatchGyro(gyro)
+            TiltSensorController(
+                context = this@ReactiveWallpaperService,
+                onTiltChanged = { gyro ->
+                    lastGyro = gyro
+                    if (isEngineVisible && !isFallbackMode && isGyroEnabled()) {
+                        bridge.dispatchGyro(gyro)
+                    }
+                },
+                onShake = { intensity ->
+                    if (isEngineVisible && !isFallbackMode) {
+                        bridge.dispatchShake(intensity)
+                    }
                 }
+            )
+        }
+
+        private fun handleBridgeAction(action: String) {
+            when (action) {
+                "open_clock" -> launchClockApp()
+                "open_weather" -> launchGoogleWeatherApp()
+                "media_prev" -> mediaSessionObserver.sendTransportControl("prev")
+                "media_play_pause" -> mediaSessionObserver.sendTransportControl("play_pause")
+                "media_next" -> mediaSessionObserver.sendTransportControl("next")
+            }
+        }
+
+        private fun launchClockApp() {
+            try {
+                val alarmIntent = Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(alarmIntent)
+                return
+            } catch (_: Throwable) {}
+            val clockPackages = listOf(
+                "com.google.android.deskclock",
+                "com.android.deskclock"
+            )
+            for (pkg in clockPackages) {
+                try {
+                    val launch = packageManager.getLaunchIntentForPackage(pkg)
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(launch)
+                        return
+                    }
+                } catch (_: Throwable) {}
+            }
+        }
+
+        private fun launchGoogleWeatherApp() {
+            val pm = packageManager
+            val weatherPackages = listOf(
+                "com.google.android.apps.weather"
+            )
+            for (pkg in weatherPackages) {
+                try {
+                    val launch = pm.getLaunchIntentForPackage(pkg)
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(launch)
+                        return
+                    }
+                } catch (_: Throwable) {}
+            }
+            val uris = listOf(
+                Intent(Intent.ACTION_VIEW, android.net.Uri.parse("dynact://velour/weather/ProxyActivity"))
+                    .setPackage("com.google.android.googlequicksearchbox"),
+                Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com/search?q=weather"))
+                    .setPackage("com.google.android.googlequicksearchbox"),
+                Intent(Intent.ACTION_MAIN).addCategory("android.intent.category.APP_WEATHER"),
+                Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com/search?q=weather"))
+            )
+            for (intent in uris) {
+                try {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(intent)
+                    return
+                } catch (_: Throwable) {}
             }
         }
 
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             isDarkMode = isNightMode(resources.configuration)
+            lastPower = readCurrentPowerState()
             loadActivePackageState()
             repository.registerActiveWallpaperListener(preferenceListener)
             setTouchEventsEnabled(isPointerEnabled())
             activeEngines.add(this)
             registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            registerReceiver(
+                powerReceiver,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_BATTERY_CHANGED)
+                    addAction(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+                }
+            )
         }
 
         override fun onSurfaceChanged(
@@ -318,6 +451,9 @@ class ReactiveWallpaperService : WallpaperService() {
             repository.unregisterActiveWallpaperListener(preferenceListener)
             try {
                 unregisterReceiver(screenOffReceiver)
+            } catch (_: Throwable) {}
+            try {
+                unregisterReceiver(powerReceiver)
             } catch (_: Throwable) {}
             tiltSensorController.stop()
             micSpectrumController.stop()

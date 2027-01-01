@@ -109,6 +109,35 @@ class MediaSessionObserver(
         unbindController()
     }
 
+    fun sendTransportControl(command: String) {
+        val controller = activeController
+        if (controller != null) {
+            val controls = controller.transportControls
+            when (command) {
+                "prev" -> controls.skipToPrevious()
+                "next" -> controls.skipToNext()
+                "play_pause" -> {
+                    if (isPlayingState(controller.playbackState)) {
+                        controls.pause()
+                    } else {
+                        controls.play()
+                    }
+                }
+            }
+            return
+        }
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+        val keyCode = when (command) {
+            "prev" -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "next" -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+            "play_pause" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            else -> return
+        }
+        val now = SystemClock.uptimeMillis()
+        audioManager.dispatchMediaKeyEvent(android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_DOWN, keyCode, 0))
+        audioManager.dispatchMediaKeyEvent(android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_UP, keyCode, 0))
+    }
+
     private fun refreshSessions() {
         if (!isStarted) return
         try {

@@ -42,7 +42,8 @@ class WallpaperRepository(private val context: Context) {
             "cymatic-cathedral",
             "monolith-refraction",
             "monsoon-lanterns",
-            "chronicle-oscilloscope"
+            "chronicle-oscilloscope",
+            "aether-ferrofluid"
         )
 
         val ALL_BUILTIN_IDS: Set<String> = (listOf(BUILTIN_DEMO_ID) + BUILTIN_DEFAULT_IDS).toSet()

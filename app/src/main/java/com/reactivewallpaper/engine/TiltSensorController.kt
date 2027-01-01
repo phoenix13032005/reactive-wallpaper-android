@@ -14,13 +14,16 @@ import kotlin.math.abs
  */
 class TiltSensorController(
     context: Context,
-    private val onTiltChanged: (GyroState) -> Unit
+    private val onTiltChanged: (GyroState) -> Unit,
+    private val onShake: (Float) -> Unit = {}
 ) : SensorEventListener {
 
     companion object {
         private const val MIN_DISPATCH_INTERVAL_MS = 16L
         private const val DELTA_THRESHOLD = 0.008f
-        private const val MAX_TILT_RADIANS = (Math.PI / 4.0).toFloat()
+        private const val MAX_TILT_RADIANS = (Math.PI / 3.0).toFloat()
+        private const val SHAKE_ACCEL_THRESHOLD = 14.5f
+        private const val SHAKE_COOLDOWN_MS = 450L
     }
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -28,27 +31,46 @@ class TiltSensorController(
         sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
             ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    private val shakeSensor: Sensor? =
+        sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+            ?: if (activeSensor?.type != Sensor.TYPE_ACCELEROMETER) {
+                sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            } else {
+                null
+            }
 
     private val rotationMatrix = FloatArray(9)
     private val orientationAngles = FloatArray(3)
 
     private var isRegistered = false
     private var lastDispatchMs = 0L
+    private var lastShakeMs = 0L
     private var lastState: GyroState? = null
     private var baselineRoll: Float? = null
     private var baselinePitch: Float? = null
 
     fun start() {
-        if (isRegistered || activeSensor == null) return
+        if (isRegistered || (activeSensor == null && shakeSensor == null)) return
         baselineRoll = null
         baselinePitch = null
         lastState = null
         lastDispatchMs = 0L
-        isRegistered = sensorManager.registerListener(
-            this,
-            activeSensor,
-            SensorManager.SENSOR_DELAY_GAME
-        )
+        var anyRegistered = false
+        if (activeSensor != null) {
+            anyRegistered = sensorManager.registerListener(
+                this,
+                activeSensor,
+                SensorManager.SENSOR_DELAY_GAME
+            ) || anyRegistered
+        }
+        if (shakeSensor != null && shakeSensor != activeSensor) {
+            anyRegistered = sensorManager.registerListener(
+                this,
+                shakeSensor,
+                SensorManager.SENSOR_DELAY_GAME
+            ) || anyRegistered
+        }
+        isRegistered = anyRegistered
     }
 
     fun stop() {
@@ -63,6 +85,27 @@ class TiltSensorController(
     override fun onSensorChanged(event: SensorEvent) {
         if (!isRegistered) return
         val now = SystemClock.uptimeMillis()
+
+        if (event.sensor.type == Sensor.TYPE_LINEAR_ACCELERATION ||
+            event.sensor.type == Sensor.TYPE_ACCELEROMETER
+        ) {
+            val ax = event.values[0]
+            val ay = event.values[1]
+            val az = event.values[2]
+            val mag = kotlin.math.sqrt(ax * ax + ay * ay + az * az)
+            val linearMag = if (event.sensor.type == Sensor.TYPE_LINEAR_ACCELERATION) {
+                mag
+            } else {
+                abs(mag - SensorManager.GRAVITY_EARTH)
+            }
+            if (linearMag >= SHAKE_ACCEL_THRESHOLD && now - lastShakeMs >= SHAKE_COOLDOWN_MS) {
+                lastShakeMs = now
+                val intensity = ((linearMag - SHAKE_ACCEL_THRESHOLD) / 14f).coerceIn(0.25f, 1f)
+                onShake(intensity)
+            }
+            if (event.sensor != activeSensor) return
+        }
+
         if (now - lastDispatchMs < MIN_DISPATCH_INTERVAL_MS) return
 
         val next = when (event.sensor.type) {

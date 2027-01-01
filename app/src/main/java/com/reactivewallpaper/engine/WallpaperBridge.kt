@@ -12,7 +12,8 @@ import org.json.JSONObject
  */
 class WallpaperBridge(
     private val initialStateProvider: () -> WallpaperStateSnapshot,
-    private val onJsError: (String) -> Unit
+    private val onJsError: (String) -> Unit,
+    private val onAction: (String) -> Unit = {}
 ) {
     companion object {
         const val BRIDGE_VERSION = "1.0.0"
@@ -53,6 +54,7 @@ class WallpaperBridge(
                 visibility: [],
                 pointer: [],
                 gyro: [],
+                shake: [],
                 theme: [],
                 power: [],
                 media: [],
@@ -96,11 +98,19 @@ class WallpaperBridge(
                 onVisibilityChange: function(cb) { return subscribe(listeners.visibility, cb); },
                 onPointer: function(cb) { return subscribe(listeners.pointer, cb); },
                 onGyro: function(cb) { return subscribe(listeners.gyro, cb); },
+                onShake: function(cb) { return subscribe(listeners.shake, cb); },
                 onThemeChange: function(cb) { return subscribe(listeners.theme, cb); },
                 onPowerChange: function(cb) { return subscribe(listeners.power, cb); },
                 onMediaChange: function(cb) { return subscribe(listeners.media, cb); },
                 onAudioSpectrum: function(cb) { return subscribe(listeners.audio, cb); },
                 onPropertiesChange: function(cb) { return subscribe(listeners.properties, cb); },
+                sendAction: function(action) {
+                  try {
+                    if (window.$HOST_INTERFACE_NAME && window.$HOST_INTERFACE_NAME.performAction) {
+                      window.$HOST_INTERFACE_NAME.performAction(String(action || ''));
+                    }
+                  } catch (_) {}
+                },
                 _dispatch: function(type, payload) {
                   if (type === 'visibility') {
                     currentState.visible = !!payload;
@@ -111,6 +121,8 @@ class WallpaperBridge(
                   } else if (type === 'gyro') {
                     currentState.gyro = payload;
                     emit(listeners.gyro, payload);
+                  } else if (type === 'shake') {
+                    emit(listeners.shake, payload);
                   } else if (type === 'theme') {
                     currentState.darkMode = !!payload;
                     emit(listeners.theme, !!payload);
@@ -150,6 +162,13 @@ class WallpaperBridge(
 
     fun dispatchGyro(gyro: GyroState) {
         dispatchRaw("gyro", gyro.toJson().toString())
+    }
+
+    fun dispatchShake(intensity: Float) {
+        val obj = JSONObject().apply {
+            put("intensity", intensity.coerceIn(0f, 1f).toDouble())
+        }
+        dispatchRaw("shake", obj.toString())
     }
 
     fun dispatchThemeChange(darkMode: Boolean) {
@@ -216,6 +235,14 @@ class WallpaperBridge(
         fun reportError(message: String?) {
             val safeMessage = message?.take(512) ?: "Unknown JS error"
             mainHandler.post { onJsError(safeMessage) }
+        }
+
+        @JavascriptInterface
+        fun performAction(action: String?) {
+            val safeAction = action?.trim()?.take(64) ?: return
+            if (safeAction.isNotEmpty()) {
+                mainHandler.post { onAction(safeAction) }
+            }
         }
     }
 }
