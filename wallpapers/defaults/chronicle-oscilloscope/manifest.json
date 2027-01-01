@@ -68,7 +68,7 @@
       "label": "Audio Source",
       "type": "select",
       "default": "auto",
-      "options": ["auto", "mic", "mediaEnvelope", "off"]
+      "options": ["auto", "music", "mic", "off"]
     },
     {
       "key": "lyricsMode",

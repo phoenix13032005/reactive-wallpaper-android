@@ -168,15 +168,19 @@ class WallpaperBridge(
         bins: FloatArray,
         available: Boolean = true,
         rms: Float = 0f,
-        source: String = if (available) "mic" else "none"
+        source: String = if (available) "mic" else "none",
+        waveform: FloatArray = FloatArray(0)
     ) {
         val arr = org.json.JSONArray()
         for (b in bins) arr.put(b.toDouble())
+        val waveArr = org.json.JSONArray()
+        for (w in waveform) waveArr.put(w.toDouble())
         val obj = JSONObject().apply {
             put("available", available)
             put("rms", rms.toDouble())
             put("source", source)
             put("bins", arr)
+            put("waveform", waveArr)
         }
         dispatchRaw("audio", obj.toString())
     }

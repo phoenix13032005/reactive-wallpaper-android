@@ -104,16 +104,28 @@ class ReactiveWallpaperService : WallpaperService() {
         private val micSpectrumController by lazy {
             MicSpectrumController(
                 context = this@ReactiveWallpaperService,
-                onSpectrum = { bins, rms ->
+                onSpectrum = { bins, waveform, rms, source ->
                     audioAvailable = true
                     if (isEngineVisible && !isFallbackMode) {
-                        bridge.dispatchAudioSpectrum(bins = bins, available = true, rms = rms, source = "mic")
+                        bridge.dispatchAudioSpectrum(
+                            bins = bins,
+                            available = true,
+                            rms = rms,
+                            source = source,
+                            waveform = waveform
+                        )
                     }
                 },
                 onUnavailable = {
                     audioAvailable = false
                     if (isEngineVisible && !isFallbackMode) {
-                        bridge.dispatchAudioSpectrum(bins = FloatArray(24), available = false, rms = 0f, source = "none")
+                        bridge.dispatchAudioSpectrum(
+                            bins = FloatArray(24),
+                            available = false,
+                            rms = 0f,
+                            source = "none",
+                            waveform = FloatArray(64)
+                        )
                     }
                 }
             )

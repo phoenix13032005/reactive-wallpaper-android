@@ -145,11 +145,11 @@ fun ReactivitySettingsCard(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text(
-                        text = "Microphone Reactivity",
+                        text = "Audio & Music Waveform Reactivity",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(
-                        text = "Streams live spectrum only while wallpaper is visible (pauses immediately on screen off).",
+                        text = "Captures live music output and microphone waveform while wallpaper is visible (pauses immediately on screen off).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
