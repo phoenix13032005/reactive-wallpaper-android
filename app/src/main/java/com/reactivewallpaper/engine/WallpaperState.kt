@@ -31,7 +31,8 @@ data class WallpaperStateSnapshot(
     val targetFps: Int = 60,
     val darkMode: Boolean = false,
     val pointer: PointerState = PointerState(),
-    val gyro: GyroState = GyroState()
+    val gyro: GyroState = GyroState(),
+    val properties: Map<String, Any?> = emptyMap()
 ) {
     fun toJsonString(): String = JSONObject().apply {
         put("visible", visible)
@@ -39,5 +40,6 @@ data class WallpaperStateSnapshot(
         put("darkMode", darkMode)
         put("pointer", pointer.toJson())
         put("gyro", gyro.toJson())
+        put("properties", WallpaperPropertyStore.propertiesMapToJson(properties))
     }.toString()
 }

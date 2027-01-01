@@ -53,7 +53,8 @@ class WallpaperBridge(
                 visibility: [],
                 pointer: [],
                 gyro: [],
-                theme: []
+                theme: [],
+                properties: []
               };
               var currentState = $initialJson;
 
@@ -93,6 +94,7 @@ class WallpaperBridge(
                 onPointer: function(cb) { return subscribe(listeners.pointer, cb); },
                 onGyro: function(cb) { return subscribe(listeners.gyro, cb); },
                 onThemeChange: function(cb) { return subscribe(listeners.theme, cb); },
+                onPropertiesChange: function(cb) { return subscribe(listeners.properties, cb); },
                 _dispatch: function(type, payload) {
                   if (type === 'visibility') {
                     currentState.visible = !!payload;
@@ -106,6 +108,9 @@ class WallpaperBridge(
                   } else if (type === 'theme') {
                     currentState.darkMode = !!payload;
                     emit(listeners.theme, !!payload);
+                  } else if (type === 'properties') {
+                    currentState.properties = payload || {};
+                    emit(listeners.properties, JSON.parse(JSON.stringify(currentState.properties)));
                   }
                 }
               });
@@ -134,6 +139,14 @@ class WallpaperBridge(
 
     fun dispatchThemeChange(darkMode: Boolean) {
         dispatchRaw("theme", if (darkMode) "true" else "false")
+    }
+
+    fun dispatchPropertiesChange(properties: Map<String, Any?>) {
+        dispatchRaw("properties", serializePropertiesPayload(properties))
+    }
+
+    fun serializePropertiesPayload(properties: Map<String, Any?>): String {
+        return WallpaperPropertyStore.propertiesMapToJson(properties).toString()
     }
 
     private fun dispatchRaw(type: String, jsonPayload: String) {

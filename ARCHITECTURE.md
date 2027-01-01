@@ -53,5 +53,95 @@ Phase 1 implements a minimal, battery-safe Android `WallpaperService` (`Reactive
 | `onSurfaceDestroyed` / `onDestroy` | Unregister sensors, remove active engine ref, clear `Handler` callbacks | `bridge.detach()`, `webView.destroy()`, `presentation.dismiss()`, `virtualDisplay.release()` |
 
 ### 4. Crash & Error Safety
-- `WebViewClient.onRenderProcessGone`, main-frame `onReceivedError`, and uncaught JS errors (`window.onerror` / `unhandledrejection` via `@JavascriptInterface`) trigger `enterFallbackMode()`.
-- In fallback mode, sensors are stopped, the `VirtualDisplay`/`Presentation`/`WebView` host is torn down, and `FallbackBitmapRenderer` draws the bundled `assets/demo/preview.png` directly onto `SurfaceHolder.lockCanvas()` so the user never sees a blank screen or crash.
+- `WebViewClient.onRenderProcessGone`, main-frame `onReceivedError`, and uncaught JS errors (`window.onerror` / `unhandledrejection` via `@JavascriptInterface`) trigger `handlePackageRuntimeFailure()`, which falls back to the built-in demo package or `enterFallbackMode()`.
+- In fallback mode, sensors are stopped, the `VirtualDisplay`/`Presentation`/`WebView` host is torn down, and `FallbackBitmapRenderer` draws the active package's `preview.png` (or the bundled `assets/demo/preview.png`) directly onto `SurfaceHolder.lockCanvas()` so the user never sees a blank screen or crash.
+
+---
+
+## Phase 2 — `.wwp` Package Format, Safe Importer & Dynamic Loader
+
+### 1. Internal Storage Layout
+All active wallpaper packages—including the bundled `assets/demo/` package materialized on first load—are served through the same app-internal storage path:
+
+```
+<context.filesDir>/
+└── wallpapers/
+    ├── com.reactivewallpaper.demo/      # Materialized built-in demo package
+    │   ├── manifest.json
+    │   ├── index.html
+    │   └── preview.png
+    └── <package-id>/                    # Imported .wwp/.zip packages
+        ├── manifest.json                # Schema v1 metadata & capabilities
+        ├── <entry>                      # e.g. index.html
+        └── <preview>                    # e.g. preview.png
+```
+
+- `WallpaperRepository` persists the active package ID in `SharedPreferences` (`reactive_wallpaper_prefs` / `active_wallpaper_id`) so `ReactiveWallpaperService` restores it across reboots and restarts, and notifies running engines via `OnSharedPreferenceChangeListener`.
+- `ReactiveEngine` mounts the active package directory via `WebViewAssetLoader.InternalStoragePathHandler` at `https://appassets.androidplatform.net/package/` while keeping `allowFileAccess = false` and returning HTTP `403` for all external/network origins.
+
+### 2. Import & Validation Pipeline (`WallpaperPackageImporter`)
+```
+  SAF Uri (OpenDocument)
+         │
+         ▼
+  ZipInputStream ──▶ [Path & Symlink Guard] ──▶ [150 MB / 2,000-entry Cap]
+         │                                               │
+         ▼                                               ▼
+  Unpack to wallpapers/.tmp-<uuid>/             Any violation -> abort & delete .tmp
+         │
+         ▼
+  WallpaperManifestParser.parse(manifest.json)
+    ├─ schemaVersion == 1, safe id, type == "web"
+    └─ verify entry & preview files exist inside .tmp-<uuid>/
+         │
+         ▼
+  Atomic rename .tmp-<uuid>/ -> wallpapers/<id>/ (with backup swap if updating)
+```
+
+### 3. Capability-Gating Flow
+- **`capabilities.gyro`**: `TiltSensorController` is registered on `onVisibilityChanged(true)` **only** when `gyro == true`, and always unregistered when hidden or destroyed.
+- **`capabilities.pointer`**: `ReactiveEngine` calls `setTouchEventsEnabled(capabilities.pointer)` and forwards normalized `onPointer` events to `WallpaperBridge` **only** when `pointer == true`.
+- **`capabilities.theme`**: `onConfigurationChanged` dispatches `onThemeChange(darkMode)` to JS when `theme == true` (host background/fallback colors still adapt to dark mode).
+
+---
+
+## Phase 3 — Compose Gallery, Dynamic Properties & Live Bridge Sync
+
+### 1. 2-Screen Compose Navigation Flow
+```
+  GalleryScreen (Home)
+   ├─ LazyVerticalGrid of installed packages (preview.png, name, author, version, Active badge)
+   ├─ FAB: Import .wwp / .zip (SAF OpenDocument -> WallpaperPackageImporter -> inline error banner)
+   ├─ TopBar: Apply (launches system live wallpaper picker)
+   └─ Tap card ──▶ WallpaperDetailScreen (packageId)
+                    ├─ Static preview.png <-> Sandboxed Live WebView Preview toggle
+                    ├─ Metadata & capability chips
+                    ├─ Dynamic Properties Panel (from manifest.json `properties`)
+                    │   ├─ range/number -> Slider
+                    │   ├─ boolean -> Switch
+                    │   ├─ color -> Swatches + Hex input
+                    │   └─ select -> SegmentedButtons / Dropdown
+                    └─ Actions: Set Active & Apply | Reset to Defaults | Delete (non-built-in)
+```
+
+### 2. Live Property Sync Path (Zero WebView Reload)
+```
+  Compose Control (Slider / Switch / Color / Select)
+         │
+         ▼
+  WallpaperRepository.updateProperty(manifest, key, value)
+         ├─▶ WallpaperPropertyStore -> writes wallpapers/<id>/properties.json
+         └─▶ If active package: bumps `properties_revision` in SharedPreferences
+                   │
+                   ▼
+  ReactiveWallpaperService.ReactiveEngine (OnSharedPreferenceChangeListener)
+         │
+         ▼
+  WallpaperBridge.dispatchPropertiesChange(properties)
+         └─▶ window.wallpaperBridge._dispatch('properties', {...})
+               └─▶ Scene receives `onPropertiesChange(props)` live at 60 FPS
+```
+
+### 3. Safe Deletion
+- `WallpaperRepository.deletePackage(id)` refuses to delete the built-in demo, removes `wallpapers/<id>/` (including `properties.json`), and—if the deleted package was active—automatically switches `active_wallpaper_id` back to the built-in demo so `ReactiveWallpaperService` reloads cleanly without a missing-file state.
+

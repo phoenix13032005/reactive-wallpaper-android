@@ -22,7 +22,19 @@ class FallbackBitmapRenderer(private val context: Context) {
     }
 
     private var cachedBitmap: Bitmap? = null
+    private var cachedPath: String? = null
+    private var activePreviewFile: java.io.File? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    fun setPreviewFile(file: java.io.File?) {
+        val nextPath = file?.absolutePath
+        if (cachedPath != nextPath) {
+            cachedBitmap?.recycle()
+            cachedBitmap = null
+            cachedPath = nextPath
+        }
+        activePreviewFile = file
+    }
 
     fun draw(holder: SurfaceHolder, darkMode: Boolean) {
         val surface = holder.surface
@@ -59,13 +71,31 @@ class FallbackBitmapRenderer(private val context: Context) {
     fun release() {
         cachedBitmap?.recycle()
         cachedBitmap = null
+        cachedPath = null
     }
 
     private fun loadPreviewBitmap(): Bitmap? {
         cachedBitmap?.let { if (!it.isRecycled) return it }
+
+        val packageFile = activePreviewFile
+        if (packageFile != null && packageFile.exists() && packageFile.isFile) {
+            try {
+                BitmapFactory.decodeFile(packageFile.absolutePath)?.let { decoded ->
+                    cachedBitmap = decoded
+                    cachedPath = packageFile.absolutePath
+                    return decoded
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to decode package preview ${packageFile.absolutePath}", t)
+            }
+        }
+
         return try {
             context.assets.open(PREVIEW_ASSET_PATH).use { stream ->
-                BitmapFactory.decodeStream(stream)?.also { cachedBitmap = it }
+                BitmapFactory.decodeStream(stream)?.also {
+                    cachedBitmap = it
+                    cachedPath = PREVIEW_ASSET_PATH
+                }
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Unable to decode $PREVIEW_ASSET_PATH", t)

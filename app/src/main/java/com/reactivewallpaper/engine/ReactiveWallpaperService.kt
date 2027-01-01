@@ -34,8 +34,9 @@ class ReactiveWallpaperService : WallpaperService() {
     companion object {
         private const val TAG = "ReactiveWallpaper"
         private const val ASSET_DOMAIN = "appassets.androidplatform.net"
-        private const val SCENE_URL = "https://$ASSET_DOMAIN/assets/demo/index.html"
-        private const val TARGET_FPS = 60
+        private const val PACKAGE_PATH_PREFIX = "/package/"
+        private const val FALLBACK_SCENE_URL = "https://$ASSET_DOMAIN/assets/demo/index.html"
+        private const val DEFAULT_TARGET_FPS = 60
         private const val MOVE_DELTA_THRESHOLD = 0.003f
     }
 
@@ -59,15 +60,16 @@ class ReactiveWallpaperService : WallpaperService() {
         private val displayManager by lazy {
             getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         }
-        private val assetLoader by lazy {
-            WebViewAssetLoader.Builder()
-                .setDomain(ASSET_DOMAIN)
-                .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this@ReactiveWallpaperService))
-                .build()
+        private val repository by lazy {
+            WallpaperRepository(this@ReactiveWallpaperService)
         }
         private val fallbackRenderer by lazy {
             FallbackBitmapRenderer(this@ReactiveWallpaperService)
         }
+
+        private var activePackage: LoadedWallpaperPackage? = null
+        private var assetLoader: WebViewAssetLoader = buildAssetLoader(null)
+        private var sceneUrl: String = FALLBACK_SCENE_URL
 
         private var surfaceWidth = 0
         private var surfaceHeight = 0
@@ -83,26 +85,47 @@ class ReactiveWallpaperService : WallpaperService() {
         private var presentation: Presentation? = null
         private var webView: WebView? = null
 
+        private val preferenceListener =
+            android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (isDestroyed) return@OnSharedPreferenceChangeListener
+                when (key) {
+                    WallpaperRepository.KEY_ACTIVE_WALLPAPER_ID -> {
+                        mainHandler.post { reloadActivePackage() }
+                    }
+                    WallpaperRepository.KEY_PROPERTIES_REVISION -> {
+                        mainHandler.post {
+                            if (!isDestroyed && !isFallbackMode) {
+                                val pkg = activePackage ?: return@post
+                                val props = repository.getProperties(pkg.manifest)
+                                bridge.dispatchPropertiesChange(props)
+                            }
+                        }
+                    }
+                }
+            }
+
         private val bridge = WallpaperBridge(
             initialStateProvider = {
+                val pkg = activePackage
                 WallpaperStateSnapshot(
                     visible = isEngineVisible,
-                    targetFps = TARGET_FPS,
+                    targetFps = pkg?.manifest?.performance?.recommendedFps ?: DEFAULT_TARGET_FPS,
                     darkMode = isDarkMode,
                     pointer = lastPointer,
-                    gyro = lastGyro
+                    gyro = lastGyro,
+                    properties = if (pkg != null) repository.getProperties(pkg.manifest) else emptyMap()
                 )
             },
             onJsError = { message ->
                 Log.e(TAG, "JS runtime error reported: $message")
-                enterFallbackMode()
+                handlePackageRuntimeFailure()
             }
         )
 
         private val tiltSensorController by lazy {
             TiltSensorController(this@ReactiveWallpaperService) { gyro ->
                 lastGyro = gyro
-                if (isEngineVisible && !isFallbackMode) {
+                if (isEngineVisible && !isFallbackMode && isGyroEnabled()) {
                     bridge.dispatchGyro(gyro)
                 }
             }
@@ -111,7 +134,9 @@ class ReactiveWallpaperService : WallpaperService() {
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             isDarkMode = isNightMode(resources.configuration)
-            setTouchEventsEnabled(true)
+            loadActivePackageState()
+            repository.registerActiveWallpaperListener(preferenceListener)
+            setTouchEventsEnabled(isPointerEnabled())
             activeEngines.add(this)
         }
 
@@ -161,7 +186,9 @@ class ReactiveWallpaperService : WallpaperService() {
             if (visible) {
                 webView?.onResume()
                 webView?.resumeTimers()
-                tiltSensorController.start()
+                if (isGyroEnabled()) {
+                    tiltSensorController.start()
+                }
                 bridge.dispatchVisibility(true)
             } else {
                 tiltSensorController.stop()
@@ -172,7 +199,7 @@ class ReactiveWallpaperService : WallpaperService() {
         }
 
         override fun onTouchEvent(event: MotionEvent) {
-            if (isEngineVisible && !isFallbackMode && surfaceWidth > 0 && surfaceHeight > 0) {
+            if (isEngineVisible && !isFallbackMode && isPointerEnabled() && surfaceWidth > 0 && surfaceHeight > 0) {
                 val nx = (event.x / surfaceWidth.toFloat()).coerceIn(0f, 1f)
                 val ny = (event.y / surfaceHeight.toFloat()).coerceIn(0f, 1f)
 
@@ -203,7 +230,7 @@ class ReactiveWallpaperService : WallpaperService() {
             isDarkMode = darkMode
             if (isFallbackMode) {
                 fallbackRenderer.draw(surfaceHolder, isDarkMode)
-            } else {
+            } else if (isThemeEnabled()) {
                 bridge.dispatchThemeChange(darkMode)
             }
         }
@@ -217,11 +244,76 @@ class ReactiveWallpaperService : WallpaperService() {
         override fun onDestroy() {
             isDestroyed = true
             activeEngines.remove(this)
+            repository.unregisterActiveWallpaperListener(preferenceListener)
             tiltSensorController.stop()
             teardownWebHost()
             fallbackRenderer.release()
             mainHandler.removeCallbacksAndMessages(null)
             super.onDestroy()
+        }
+
+        private fun isGyroEnabled(): Boolean =
+            activePackage?.manifest?.capabilities?.gyro ?: true
+
+        private fun isPointerEnabled(): Boolean =
+            activePackage?.manifest?.capabilities?.pointer ?: true
+
+        private fun isThemeEnabled(): Boolean =
+            activePackage?.manifest?.capabilities?.theme ?: true
+
+        private fun loadActivePackageState() {
+            val pkg = repository.getActivePackage()
+            activePackage = pkg
+            assetLoader = buildAssetLoader(pkg)
+            sceneUrl = if (pkg != null) {
+                "https://$ASSET_DOMAIN$PACKAGE_PATH_PREFIX${pkg.manifest.entry}"
+            } else {
+                FALLBACK_SCENE_URL
+            }
+            fallbackRenderer.setPreviewFile(pkg?.previewFile)
+        }
+
+        private fun reloadActivePackage() {
+            if (isDestroyed) return
+            isFallbackMode = false
+            tiltSensorController.stop()
+            loadActivePackageState()
+            setTouchEventsEnabled(isPointerEnabled())
+            teardownWebHost()
+            if (surfaceWidth > 0 && surfaceHeight > 0 && surfaceHolder.surface?.isValid == true) {
+                setupWebHost(surfaceHolder, surfaceWidth, surfaceHeight)
+            }
+        }
+
+        private fun buildAssetLoader(pkg: LoadedWallpaperPackage?): WebViewAssetLoader {
+            val builder = WebViewAssetLoader.Builder().setDomain(ASSET_DOMAIN)
+            if (pkg != null) {
+                builder.addPathHandler(
+                    PACKAGE_PATH_PREFIX,
+                    WebViewAssetLoader.InternalStoragePathHandler(
+                        this@ReactiveWallpaperService,
+                        pkg.packageDir
+                    )
+                )
+            }
+            builder.addPathHandler(
+                "/assets/",
+                WebViewAssetLoader.AssetsPathHandler(this@ReactiveWallpaperService)
+            )
+            return builder.build()
+        }
+
+        private fun handlePackageRuntimeFailure() {
+            val current = activePackage
+            if (current != null && !current.isBuiltIn) {
+                Log.w(TAG, "Falling back to built-in demo after package '${current.manifest.id}' failed.")
+                val demo = repository.useBuiltInDemo()
+                if (demo != null) {
+                    reloadActivePackage()
+                    return
+                }
+            }
+            enterFallbackMode()
         }
 
         private fun setupWebHost(holder: SurfaceHolder, width: Int, height: Int) {
@@ -271,11 +363,11 @@ class ReactiveWallpaperService : WallpaperService() {
             if (!isEngineVisible) {
                 view.onPause()
                 view.pauseTimers()
-            } else {
+            } else if (isGyroEnabled()) {
                 tiltSensorController.start()
             }
 
-            view.loadUrl(SCENE_URL)
+            view.loadUrl(sceneUrl)
         }
 
         private fun configureSandboxedSettings(settings: WebSettings) {
@@ -331,7 +423,9 @@ class ReactiveWallpaperService : WallpaperService() {
                 super.onPageFinished(view, url)
                 bridge.markPageReady()
                 bridge.dispatchVisibility(isEngineVisible)
-                bridge.dispatchThemeChange(isDarkMode)
+                if (isThemeEnabled()) {
+                    bridge.dispatchThemeChange(isDarkMode)
+                }
             }
 
             override fun onReceivedError(
@@ -342,7 +436,7 @@ class ReactiveWallpaperService : WallpaperService() {
                 super.onReceivedError(view, request, error)
                 if (request.isForMainFrame) {
                     Log.e(TAG, "Main frame load error: ${error.description}")
-                    enterFallbackMode()
+                    handlePackageRuntimeFailure()
                 }
             }
 
@@ -351,7 +445,7 @@ class ReactiveWallpaperService : WallpaperService() {
                 detail: RenderProcessGoneDetail
             ): Boolean {
                 Log.e(TAG, "WebView render process gone (didCrash=${detail.didCrash()})")
-                enterFallbackMode()
+                handlePackageRuntimeFailure()
                 return true
             }
         }
