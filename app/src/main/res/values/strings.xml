@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Reactive Wallpaper</string>
+    <string name="wallpaper_label">Reactive Engine (Demo)</string>
+    <string name="wallpaper_description">Battery-safe reactive HTML5 Canvas live wallpaper engine.</string>
+</resources>

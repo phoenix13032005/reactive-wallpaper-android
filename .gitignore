@@ -1,0 +1,20 @@
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+local.properties
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+
+# VM / environment directories
+.android/
+.gemini/
+.bashrc
+.bash_logout
+.profile
+
+.gitconfig
+.local/

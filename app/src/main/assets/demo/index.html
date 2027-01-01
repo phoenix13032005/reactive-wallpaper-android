@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Reactive Wallpaper Demo</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0c101c;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #fps-badge {
+      position: fixed;
+      top: 44px;
+      right: 16px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      letter-spacing: 0.04em;
+      pointer-events: none;
+      user-select: none;
+      transition: background-color 0.3s ease, color 0.3s ease;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <div id="fps-badge">0 FPS</div>
+
+  <script>
+    (function () {
+      const bridge = window.wallpaperBridge;
+      if (!bridge) {
+        throw new Error("window.wallpaperBridge is not available");
+      }
+
+      const canvas = document.getElementById("scene");
+      const ctx = canvas.getContext("2d", { alpha: false });
+      const fpsBadge = document.getElementById("fps-badge");
+
+      const state = bridge.getInitialState();
+      let visible = !!state.visible;
+      let targetFps = state.targetFps || 60;
+      let darkMode = !!state.darkMode;
+      let themeMix = darkMode ? 1 : 0;
+
+      const pointer = {
+        x: state.pointer ? state.pointer.x : 0.5,
+        y: state.pointer ? state.pointer.y : 0.5,
+        active: state.pointer ? state.pointer.phase !== "up" : false,
+        energy: 0
+      };
+
+      const gyroTarget = {
+        x: state.gyro ? state.gyro.x : 0,
+        y: state.gyro ? state.gyro.y : 0
+      };
+      const gyroSmooth = { x: gyroTarget.x, y: gyroTarget.y };
+
+      const ripples = [];
+      const NODE_COUNT = 28;
+      const nodes = [];
+      for (let i = 0; i < NODE_COUNT; i++) {
+        nodes.push({
+          bx: Math.random(),
+          by: Math.random(),
+          vx: (Math.random() - 0.5) * 0.00018,
+          vy: (Math.random() - 0.5) * 0.00018,
+          depth: 0.35 + Math.random() * 0.65,
+          radius: 1.8 + Math.random() * 3.2,
+          phase: Math.random() * Math.PI * 2
+        });
+      }
+
+      let width = 1;
+      let height = 1;
+      let dpr = 1;
+
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        width = Math.max(1, window.innerWidth);
+        height = Math.max(1, window.innerHeight);
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener("resize", resize);
+      resize();
+
+      function lerp(a, b, t) {
+        return a + (b - a) * t;
+      }
+
+      function mixColor(lightRgb, darkRgb, t) {
+        const r = Math.round(lerp(lightRgb[0], darkRgb[0], t));
+        const g = Math.round(lerp(lightRgb[1], darkRgb[1], t));
+        const b = Math.round(lerp(lightRgb[2], darkRgb[2], t));
+        return r + "," + g + "," + b;
+      }
+
+      function updateBadgeTheme() {
+        if (darkMode) {
+          fpsBadge.style.backgroundColor = "rgba(15, 23, 42, 0.55)";
+          fpsBadge.style.color = "rgba(226, 232, 240, 0.78)";
+        } else {
+          fpsBadge.style.backgroundColor = "rgba(255, 255, 255, 0.65)";
+          fpsBadge.style.color = "rgba(30, 41, 59, 0.78)";
+        }
+      }
+      updateBadgeTheme();
+
+      let rafId = null;
+      let lastFrameTs = 0;
+      let fpsFrames = 0;
+      let fpsLastSampleTs = 0;
+      let measuredFps = 0;
+
+      function renderFrame(ts) {
+        if (!visible) {
+          rafId = null;
+          return;
+        }
+        rafId = requestAnimationFrame(renderFrame);
+
+        const minInterval = 1000 / Math.max(1, targetFps);
+        if (lastFrameTs && ts - lastFrameTs < minInterval * 0.9) {
+          return;
+        }
+        const dt = lastFrameTs ? Math.min(ts - lastFrameTs, 50) : 16.67;
+        lastFrameTs = ts;
+
+        fpsFrames++;
+        if (!fpsLastSampleTs) {
+          fpsLastSampleTs = ts;
+        } else if (ts - fpsLastSampleTs >= 500) {
+          measuredFps = Math.round((fpsFrames * 1000) / (ts - fpsLastSampleTs));
+          fpsBadge.textContent = measuredFps + " FPS · v" + bridge.version;
+          fpsFrames = 0;
+          fpsLastSampleTs = ts;
+        }
+
+        // Smooth theme, gyro, and pointer energy
+        themeMix = lerp(themeMix, darkMode ? 1 : 0, Math.min(1, dt * 0.008));
+        gyroSmooth.x = lerp(gyroSmooth.x, gyroTarget.x, Math.min(1, dt * 0.012));
+        gyroSmooth.y = lerp(gyroSmooth.y, gyroTarget.y, Math.min(1, dt * 0.012));
+        pointer.energy = lerp(pointer.energy, pointer.active ? 1 : 0, Math.min(1, dt * 0.015));
+
+        const bgTop = mixColor([238, 243, 252], [10, 14, 26], themeMix);
+        const bgBottom = mixColor([221, 230, 247], [18, 26, 46], themeMix);
+        const grad = ctx.createLinearGradient(0, 0, 0, height);
+        grad.addColorStop(0, "rgb(" + bgTop + ")");
+        grad.addColorStop(1, "rgb(" + bgBottom + ")");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, width, height);
+
+        const accentRgb = mixColor([59, 130, 246], [96, 165, 250], themeMix);
+        const secondaryRgb = mixColor([99, 102, 241], [129, 140, 248], themeMix);
+
+        // Ambient gyro-shifted glow
+        const glowX = width * (0.5 + gyroSmooth.x * 0.14);
+        const glowY = height * (0.44 + gyroSmooth.y * 0.14);
+        const glowRadius = Math.min(width, height) * 0.55;
+        const glowGrad = ctx.createRadialGradient(glowX, glowY, 0, glowX, glowY, glowRadius);
+        glowGrad.addColorStop(0, "rgba(" + accentRgb + ", " + lerp(0.16, 0.22, themeMix) + ")");
+        glowGrad.addColorStop(0.55, "rgba(" + secondaryRgb + ", " + lerp(0.06, 0.09, themeMix) + ")");
+        glowGrad.addColorStop(1, "rgba(" + accentRgb + ", 0)");
+        ctx.fillStyle = glowGrad;
+        ctx.fillRect(0, 0, width, height);
+
+        // Pointer halo
+        const px = pointer.x * width;
+        const py = pointer.y * height;
+        if (pointer.energy > 0.02) {
+          const haloR = Math.min(width, height) * 0.22;
+          const halo = ctx.createRadialGradient(px, py, 0, px, py, haloR);
+          halo.addColorStop(0, "rgba(" + accentRgb + ", " + (0.28 * pointer.energy) + ")");
+          halo.addColorStop(1, "rgba(" + accentRgb + ", 0)");
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(px, py, haloR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Update & draw parallax nodes with soft pointer attraction
+        const maxParallax = Math.min(width, height) * 0.06;
+        const attractRadius = Math.min(width, height) * 0.28;
+
+        for (let i = 0; i < nodes.length; i++) {
+          const n = nodes[i];
+          n.bx += n.vx * dt;
+          n.by += n.vy * dt;
+          if (n.bx < -0.05) n.bx = 1.05;
+          if (n.bx > 1.05) n.bx = -0.05;
+          if (n.by < -0.05) n.by = 1.05;
+          if (n.by > 1.05) n.by = -0.05;
+
+          let sx = n.bx * width + gyroSmooth.x * maxParallax * n.depth;
+          let sy = n.by * height + gyroSmooth.y * maxParallax * n.depth;
+
+          if (pointer.energy > 0.02) {
+            const dx = px - sx;
+            const dy = py - sy;
+            const dist = Math.hypot(dx, dy);
+            if (dist > 1 && dist < attractRadius) {
+              const pull = (1 - dist / attractRadius) * 0.22 * pointer.energy;
+              sx += dx * pull;
+              sy += dy * pull;
+            }
+          }
+
+          const pulse = 0.72 + 0.28 * Math.sin(ts * 0.0018 + n.phase);
+          const alpha = (0.18 + 0.36 * n.depth) * pulse;
+          ctx.fillStyle = "rgba(" + accentRgb + ", " + alpha.toFixed(3) + ")";
+          ctx.beginPath();
+          ctx.arc(sx, sy, n.radius * (0.85 + 0.25 * n.depth), 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Touch ripples
+        for (let i = ripples.length - 1; i >= 0; i--) {
+          const r = ripples[i];
+          r.progress += dt / 750;
+          if (r.progress >= 1) {
+            ripples.splice(i, 1);
+            continue;
+          }
+          const eased = 1 - Math.pow(1 - r.progress, 3);
+          const radius = eased * Math.min(width, height) * 0.32;
+          const alpha = (1 - r.progress) * 0.45;
+          ctx.strokeStyle = "rgba(" + accentRgb + ", " + alpha.toFixed(3) + ")";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(r.x * width, r.y * height, radius, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
+      function startLoop() {
+        if (!visible || rafId !== null) return;
+        lastFrameTs = 0;
+        fpsFrames = 0;
+        fpsLastSampleTs = 0;
+        fpsBadge.textContent = (measuredFps || targetFps) + " FPS · v" + bridge.version;
+        rafId = requestAnimationFrame(renderFrame);
+      }
+
+      function stopLoop() {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        fpsBadge.textContent = "0 FPS · PAUSED";
+      }
+
+      bridge.onVisibilityChange(function (isVisible) {
+        visible = !!isVisible;
+        if (visible) {
+          startLoop();
+        } else {
+          stopLoop();
+        }
+      });
+
+      bridge.onPointer(function (p) {
+        if (!p) return;
+        pointer.x = typeof p.x === "number" ? p.x : pointer.x;
+        pointer.y = typeof p.y === "number" ? p.y : pointer.y;
+        pointer.active = p.phase !== "up";
+        if (p.phase === "down") {
+          ripples.push({ x: pointer.x, y: pointer.y, progress: 0 });
+          if (ripples.length > 6) ripples.shift();
+        }
+      });
+
+      bridge.onGyro(function (g) {
+        if (!g) return;
+        gyroTarget.x = typeof g.x === "number" ? g.x : 0;
+        gyroTarget.y = typeof g.y === "number" ? g.y : 0;
+      });
+
+      bridge.onThemeChange(function (isDark) {
+        darkMode = !!isDark;
+        updateBadgeTheme();
+      });
+
+      if (visible) {
+        startLoop();
+      } else {
+        stopLoop();
+      }
+    })();
+  </script>
+</body>
+</html>
