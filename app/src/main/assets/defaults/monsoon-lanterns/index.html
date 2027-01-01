@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Monsoon Lanterns</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0d121c; }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <script>
+    (function () {
+      const bridge = window.wallpaperBridge || {
+        version: "1.0.0",
+        getInitialState: function () {
+          return {
+            visible: true, targetFps: 60, darkMode: true,
+            pointer: { x: 0.5, y: 0.5, phase: "up" },
+            gyro: { x: 0, y: 0, z: 0 },
+            power: { isPowerSaveMode: false, thermalStatus: "nominal", batteryLevel: 85, isCharging: false },
+            properties: {}
+          };
+        },
+        onVisibilityChange: function () { return function () {}; },
+        onPointer: function () { return function () {}; },
+        onGyro: function () { return function () {}; },
+        onThemeChange: function () { return function () {}; },
+        onPowerChange: function () { return function () {}; },
+        onMediaChange: function () { return function () {}; },
+        onAudioSpectrum: function () { return function () {}; },
+        onPropertiesChange: function () { return function () {}; }
+      };
+
+      const canvas = document.getElementById("scene");
+      const ctx = canvas.getContext("2d", { alpha: false });
+      const state = bridge.getInitialState();
+
+      let visible = state.visible !== false;
+      let baseFps = state.targetFps || 60;
+      let darkMode = !!state.darkMode;
+      let themeMix = darkMode ? 1 : 0;
+      let lowPower = !!(state.power && (state.power.isPowerSaveMode || (state.power.thermalStatus && state.power.thermalStatus !== "nominal")));
+      let batteryLevel = state.power && typeof state.power.batteryLevel === "number" ? state.power.batteryLevel : 85;
+      let isCharging = !!(state.power && state.power.isCharging);
+
+      const props = {
+        lanternCount: 18,
+        rainIntensity: 0.7,
+        windBias: 0.3,
+        batteryTint: true
+      };
+
+      function applyProperties(p) {
+        if (!p || typeof p !== "object") return;
+        if (typeof p.lanternCount === "number" && isFinite(p.lanternCount)) props.lanternCount = Math.max(6, Math.min(36, Math.round(p.lanternCount)));
+        if (typeof p.rainIntensity === "number" && isFinite(p.rainIntensity)) props.rainIntensity = Math.max(0, Math.min(1.5, p.rainIntensity));
+        if (typeof p.windBias === "number" && isFinite(p.windBias)) props.windBias = Math.max(-1.5, Math.min(1.5, p.windBias));
+        if (typeof p.batteryTint === "boolean") props.batteryTint = p.batteryTint;
+      }
+      applyProperties(state.properties);
+
+      const pointer = { x: 0.5, y: 0.5, active: false };
+      const gyroTarget = { x: state.gyro ? state.gyro.x : 0, y: state.gyro ? state.gyro.y : 0 };
+      const gyroSmooth = { x: gyroTarget.x, y: gyroTarget.y };
+
+      const lanterns = [];
+      for (let i = 0; i < 36; i++) {
+        const depth = 0.25 + (i % 3) * 0.32 + Math.random() * 0.12;
+        lanterns.push({
+          x: Math.random(),
+          y: Math.random(),
+          vx: 0,
+          vy: -(0.018 + depth * 0.028),
+          depth: depth,
+          swayPhase: Math.random() * Math.PI * 2,
+          flickerPhase: Math.random() * Math.PI * 2
+        });
+      }
+
+      const rain = [];
+      for (let i = 0; i < 120; i++) {
+        rain.push({
+          x: Math.random(),
+          y: Math.random(),
+          len: 0.03 + Math.random() * 0.055,
+          speed: 0.55 + Math.random() * 0.75,
+          alpha: 0.08 + Math.random() * 0.16
+        });
+      }
+
+      let width = 1, height = 1, dpr = 1;
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        width = Math.max(1, window.innerWidth);
+        height = Math.max(1, window.innerHeight);
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener("resize", resize);
+      resize();
+
+      function lerp(a, b, t) { return a + (b - a) * t; }
+      function mixRgb(a, b, t) {
+        return Math.round(lerp(a[0], b[0], t)) + "," + Math.round(lerp(a[1], b[1], t)) + "," + Math.round(lerp(a[2], b[2], t));
+      }
+
+      let rafId = null, lastTs = 0;
+
+      function render(ts) {
+        if (!visible) { rafId = null; return; }
+        rafId = requestAnimationFrame(render);
+
+        const targetFps = lowPower ? Math.min(baseFps, 30) : baseFps;
+        if (lastTs && ts - lastTs < (1000 / Math.max(1, targetFps)) * 0.9) return;
+        const dt = lastTs ? Math.min(ts - lastTs, 50) : 16.67;
+        lastTs = ts;
+        const dtSec = dt * 0.001;
+        const t = ts * 0.001;
+
+        themeMix = lerp(themeMix, darkMode ? 1 : 0, Math.min(1, dtSec * 4));
+        gyroSmooth.x = lerp(gyroSmooth.x, gyroTarget.x, Math.min(1, dtSec * 6));
+        gyroSmooth.y = lerp(gyroSmooth.y, gyroTarget.y, Math.min(1, dtSec * 6));
+
+        const warmth = props.batteryTint ? (isCharging ? 1.0 : Math.max(0.15, Math.min(1.0, batteryLevel / 100))) : 0.75;
+
+        // Sky gradient
+        const topRgb = mixRgb([196, 206, 214], [11, 15, 25], themeMix);
+        const botRgb = mixRgb([162, 174, 186], [24, 32, 48], themeMix);
+        const sky = ctx.createLinearGradient(0, 0, 0, height);
+        sky.addColorStop(0, "rgb(" + topRgb + ")");
+        sky.addColorStop(1, "rgb(" + botRgb + ")");
+        ctx.fillStyle = sky;
+        ctx.fillRect(0, 0, width, height);
+
+        // Distant mountain silhouette plane
+        const ridgeRgb = mixRgb([132, 144, 156], [14, 19, 30], themeMix);
+        ctx.fillStyle = "rgb(" + ridgeRgb + ")";
+        ctx.beginPath();
+        ctx.moveTo(0, height);
+        for (let i = 0; i <= 10; i++) {
+          const rx = (i / 10) * width;
+          const ry = height * (0.76 + Math.sin(i * 0.9 + 0.5) * 0.045) + gyroSmooth.y * 10;
+          ctx.lineTo(rx, ry);
+        }
+        ctx.lineTo(width, height);
+        ctx.closePath();
+        ctx.fill();
+
+        const wind = props.windBias + gyroSmooth.x * 1.1;
+
+        // Mid-ground lanterns
+        const activeCount = Math.min(lanterns.length, props.lanternCount);
+        for (let i = 0; i < activeCount; i++) {
+          const l = lanterns[i];
+          const sway = Math.sin(t * 1.1 + l.swayPhase) * 0.014;
+          let draftY = 0;
+          if (pointer.active) {
+            const dx = l.x - pointer.x;
+            const dy = l.y - pointer.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist < 0.24 && dist > 0.001) {
+              const force = (1 - dist / 0.24) * 0.22;
+              l.vx += (dx / dist) * force * dtSec;
+              draftY = -force * 0.45;
+            }
+          }
+          l.vx *= Math.pow(0.15, dtSec);
+          l.x += (wind * 0.035 * l.depth + sway + l.vx) * dtSec;
+          l.y += (l.vy + draftY) * dtSec;
+
+          if (l.y < -0.1) { l.y = 1.1; l.x = Math.random(); }
+          if (l.x < -0.1) l.x = 1.1;
+          if (l.x > 1.1) l.x = -0.1;
+
+          const px = l.x * width + gyroSmooth.x * 18 * l.depth;
+          const py = l.y * height + gyroSmooth.y * 12 * l.depth;
+          const w = 10 + l.depth * 18;
+          const h = w * 1.38;
+          const flicker = 0.85 + 0.15 * Math.sin(t * 6.5 + l.flickerPhase);
+
+          // Soft volumetric glow
+          const glowR = w * 2.8;
+          const gGrad = ctx.createRadialGradient(px, py, 0, px, py, glowR);
+          const emberR = Math.round(lerp(185, 255, warmth));
+          const emberG = Math.round(lerp(175, 168, warmth));
+          const emberB = Math.round(lerp(165, 76, warmth));
+          gGrad.addColorStop(0, "rgba(" + emberR + "," + emberG + "," + emberB + "," + (0.38 * flicker * l.depth).toFixed(3) + ")");
+          gGrad.addColorStop(1, "rgba(" + emberR + "," + emberG + "," + emberB + ",0)");
+          ctx.fillStyle = gGrad;
+          ctx.beginPath();
+          ctx.arc(px, py, glowR, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Lantern body
+          ctx.fillStyle = "rgba(" + emberR + "," + Math.min(255, emberG + 28) + "," + Math.min(255, emberB + 32) + "," + (0.82 * l.depth + 0.18).toFixed(3) + ")";
+          ctx.beginPath();
+          ctx.roundRect ? ctx.roundRect(px - w * 0.5, py - h * 0.5, w, h, w * 0.25) : ctx.rect(px - w * 0.5, py - h * 0.5, w, h);
+          ctx.fill();
+        }
+
+        // Foreground rain streaks
+        const rainCount = Math.floor((lowPower ? 50 : rain.length) * Math.min(1, props.rainIntensity / 1.5));
+        const rainRgb = mixRgb([95, 110, 125], [175, 198, 224], themeMix);
+        ctx.lineWidth = 1.1;
+        for (let i = 0; i < rainCount; i++) {
+          const r = rain[i];
+          const speedScale = 0.5 + props.rainIntensity;
+          r.x += wind * 0.18 * r.speed * dtSec;
+          r.y += r.speed * speedScale * dtSec;
+          if (r.y > 1.08) { r.y = -0.08; r.x = Math.random(); }
+          if (r.x < -0.05) r.x = 1.05;
+          if (r.x > 1.05) r.x = -0.05;
+
+          const x1 = r.x * width, y1 = r.y * height;
+          const x2 = x1 + wind * 14 * r.len * 12;
+          const y2 = y1 + r.len * height;
+          ctx.strokeStyle = "rgba(" + rainRgb + "," + (r.alpha * Math.min(1.2, props.rainIntensity)).toFixed(3) + ")";
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+        }
+      }
+
+      function startLoop() { if (!visible || rafId !== null) return; lastTs = 0; rafId = requestAnimationFrame(render); }
+      function stopLoop() { if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; } }
+
+      bridge.onVisibilityChange(function (v) { visible = !!v; if (visible) startLoop(); else stopLoop(); });
+      bridge.onPointer(function (p) {
+        if (!p) return;
+        pointer.x = typeof p.x === "number" ? p.x : pointer.x;
+        pointer.y = typeof p.y === "number" ? p.y : pointer.y;
+        pointer.active = p.phase !== "up";
+      });
+      bridge.onGyro(function (g) {
+        if (!g) return;
+        gyroTarget.x = typeof g.x === "number" ? g.x : 0;
+        gyroTarget.y = typeof g.y === "number" ? g.y : 0;
+      });
+      bridge.onThemeChange(function (isDark) { darkMode = !!isDark; });
+      bridge.onPowerChange(function (pw) {
+        if (!pw) return;
+        lowPower = !!(pw.isPowerSaveMode || (pw.thermalStatus && pw.thermalStatus !== "nominal"));
+        if (typeof pw.batteryLevel === "number") batteryLevel = pw.batteryLevel;
+        isCharging = !!pw.isCharging;
+      });
+      bridge.onPropertiesChange(applyProperties);
+
+      if (visible) startLoop();
+    })();
+  </script>
+</body>
+</html>

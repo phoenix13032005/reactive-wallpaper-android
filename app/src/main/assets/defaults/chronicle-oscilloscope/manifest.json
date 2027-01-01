@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "id": "chronicle-oscilloscope",
+  "name": "Chronicle Oscilloscope",
+  "version": "1.0.0",
+  "author": {
+    "name": "Reactive Wallpaper Engine",
+    "url": "https://github.com/phoenix13032005/reactive-wallpaper-android"
+  },
+  "license": "MIT",
+  "type": "web",
+  "entry": "index.html",
+  "preview": "preview.png",
+  "capabilities": {
+    "pointer": true,
+    "gyro": false,
+    "theme": true,
+    "power": true,
+    "media": true,
+    "audio": true
+  },
+  "performance": {
+    "recommendedFps": 60,
+    "maxFps": 60,
+    "pauseWhenHidden": true,
+    "requiresWebGl": false
+  },
+  "properties": [
+    {
+      "key": "showClock",
+      "label": "Tabular Clock",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "gridOpacity",
+      "label": "Grid Opacity",
+      "type": "range",
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.05,
+      "default": 0.45
+    },
+    {
+      "key": "ribbonCount",
+      "label": "Ribbon Count",
+      "type": "range",
+      "min": 1,
+      "max": 6,
+      "step": 1,
+      "default": 3
+    },
+    {
+      "key": "editorialTheme",
+      "label": "Editorial Sheet",
+      "type": "select",
+      "default": "Matte Black",
+      "options": ["Matte Black", "Off-White Archival", "Warm Beige"]
+    }
+  ]
+}

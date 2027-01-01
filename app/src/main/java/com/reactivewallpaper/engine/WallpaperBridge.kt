@@ -54,6 +54,9 @@ class WallpaperBridge(
                 pointer: [],
                 gyro: [],
                 theme: [],
+                power: [],
+                media: [],
+                audio: [],
                 properties: []
               };
               var currentState = $initialJson;
@@ -94,6 +97,9 @@ class WallpaperBridge(
                 onPointer: function(cb) { return subscribe(listeners.pointer, cb); },
                 onGyro: function(cb) { return subscribe(listeners.gyro, cb); },
                 onThemeChange: function(cb) { return subscribe(listeners.theme, cb); },
+                onPowerChange: function(cb) { return subscribe(listeners.power, cb); },
+                onMediaChange: function(cb) { return subscribe(listeners.media, cb); },
+                onAudioSpectrum: function(cb) { return subscribe(listeners.audio, cb); },
                 onPropertiesChange: function(cb) { return subscribe(listeners.properties, cb); },
                 _dispatch: function(type, payload) {
                   if (type === 'visibility') {
@@ -108,6 +114,15 @@ class WallpaperBridge(
                   } else if (type === 'theme') {
                     currentState.darkMode = !!payload;
                     emit(listeners.theme, !!payload);
+                  } else if (type === 'power') {
+                    currentState.power = payload || currentState.power;
+                    emit(listeners.power, currentState.power);
+                  } else if (type === 'media') {
+                    currentState.media = payload || currentState.media;
+                    emit(listeners.media, currentState.media);
+                  } else if (type === 'audio') {
+                    currentState.audioAvailable = !!(payload && payload.available !== false);
+                    emit(listeners.audio, payload);
                   } else if (type === 'properties') {
                     currentState.properties = payload || {};
                     emit(listeners.properties, JSON.parse(JSON.stringify(currentState.properties)));
@@ -139,6 +154,24 @@ class WallpaperBridge(
 
     fun dispatchThemeChange(darkMode: Boolean) {
         dispatchRaw("theme", if (darkMode) "true" else "false")
+    }
+
+    fun dispatchPowerChange(power: PowerState) {
+        dispatchRaw("power", power.toJson().toString())
+    }
+
+    fun dispatchMediaChange(media: MediaState) {
+        dispatchRaw("media", media.toJson().toString())
+    }
+
+    fun dispatchAudioSpectrum(bins: FloatArray, available: Boolean = true) {
+        val arr = org.json.JSONArray()
+        for (b in bins) arr.put(b.toDouble())
+        val obj = JSONObject().apply {
+            put("available", available)
+            put("bins", arr)
+        }
+        dispatchRaw("audio", obj.toString())
     }
 
     fun dispatchPropertiesChange(properties: Map<String, Any?>) {

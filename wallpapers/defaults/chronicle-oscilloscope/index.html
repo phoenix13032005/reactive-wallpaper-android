@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Chronicle Oscilloscope</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0e0e10; }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <script>
+    (function () {
+      const bridge = window.wallpaperBridge || {
+        version: "1.0.0",
+        getInitialState: function () {
+          return {
+            visible: true, targetFps: 60, darkMode: true,
+            pointer: { x: 0.5, y: 0.5, phase: "up" },
+            power: { isPowerSaveMode: false, thermalStatus: "nominal" },
+            media: { isPlaying: false, title: "", artist: "" },
+            audioAvailable: false,
+            properties: {}
+          };
+        },
+        onVisibilityChange: function () { return function () {}; },
+        onPointer: function () { return function () {}; },
+        onGyro: function () { return function () {}; },
+        onThemeChange: function () { return function () {}; },
+        onPowerChange: function () { return function () {}; },
+        onMediaChange: function () { return function () {}; },
+        onAudioSpectrum: function () { return function () {}; },
+        onPropertiesChange: function () { return function () {}; }
+      };
+
+      const canvas = document.getElementById("scene");
+      const ctx = canvas.getContext("2d", { alpha: false });
+      const state = bridge.getInitialState();
+
+      let visible = state.visible !== false;
+      let baseFps = state.targetFps || 60;
+      let darkMode = !!state.darkMode;
+      let lowPower = !!(state.power && (state.power.isPowerSaveMode || (state.power.thermalStatus && state.power.thermalStatus !== "nominal")));
+      let audioAvailable = !!state.audioAvailable;
+      let mediaState = state.media || { isPlaying: false, title: "", artist: "" };
+
+      const props = {
+        showClock: true,
+        gridOpacity: 0.45,
+        ribbonCount: 3,
+        editorialTheme: "Matte Black"
+      };
+
+      function applyProperties(p) {
+        if (!p || typeof p !== "object") return;
+        if (typeof p.showClock === "boolean") props.showClock = p.showClock;
+        if (typeof p.gridOpacity === "number" && isFinite(p.gridOpacity)) props.gridOpacity = Math.max(0, Math.min(1, p.gridOpacity));
+        if (typeof p.ribbonCount === "number" && isFinite(p.ribbonCount)) props.ribbonCount = Math.max(1, Math.min(6, Math.round(p.ribbonCount)));
+        if (typeof p.editorialTheme === "string") props.editorialTheme = p.editorialTheme;
+      }
+      applyProperties(state.properties);
+
+      const pointer = { x: 0.5, y: 0.5, active: false };
+      let cursorSmooth = 0.5;
+      const BIN_COUNT = 24;
+      const binsSmooth = new Float32Array(BIN_COUNT);
+      const binsTarget = new Float32Array(BIN_COUNT);
+
+      let width = 1, height = 1, dpr = 1;
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        width = Math.max(1, window.innerWidth);
+        height = Math.max(1, window.innerHeight);
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener("resize", resize);
+      resize();
+
+      function getSheetPalette() {
+        if (props.editorialTheme === "Warm Beige") {
+          return { bg: "#ece5d5", ink: "#1f1d1a", muted: "rgba(31,29,26,0.45)", accent: "#b84a27", grid: "rgba(31,29,26," };
+        }
+        if (props.editorialTheme === "Off-White Archival" || (!darkMode && props.editorialTheme === "Matte Black")) {
+          return { bg: "#f4f3ef", ink: "#141619", muted: "rgba(20,22,25,0.46)", accent: "#2563eb", grid: "rgba(20,22,25," };
+        }
+        return { bg: "#0e0e10", ink: "#ecece8", muted: "rgba(236,236,232,0.48)", accent: "#ccdf92", grid: "rgba(236,236,232," };
+      }
+
+      let rafId = null, lastTs = 0;
+
+      function render(ts) {
+        if (!visible) { rafId = null; return; }
+        rafId = requestAnimationFrame(render);
+
+        const targetFps = lowPower ? Math.min(baseFps, 30) : baseFps;
+        if (lastTs && ts - lastTs < (1000 / Math.max(1, targetFps)) * 0.9) return;
+        const dt = lastTs ? Math.min(ts - lastTs, 50) : 16.67;
+        lastTs = ts;
+        const dtSec = dt * 0.001;
+        const t = ts * 0.001;
+
+        cursorSmooth += ((pointer.active ? pointer.x : 0.5) - cursorSmooth) * Math.min(1, dtSec * 8);
+        for (let i = 0; i < BIN_COUNT; i++) {
+          const tgt = audioAvailable ? binsTarget[i] : (0.15 + 0.12 * Math.sin(t * 1.4 + i * 0.55));
+          binsSmooth[i] += (tgt - binsSmooth[i]) * Math.min(1, dtSec * 10);
+        }
+
+        const pal = getSheetPalette();
+        ctx.fillStyle = pal.bg;
+        ctx.fillRect(0, 0, width, height);
+
+        const now = new Date();
+        const hourFrac = (now.getHours() % 12) / 12;
+        const gridStep = Math.round(28 + hourFrac * 18);
+
+        // Micro-grid drafting sheet
+        if (props.gridOpacity > 0.01) {
+          ctx.strokeStyle = pal.grid + (props.gridOpacity * 0.14).toFixed(3) + ")";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          for (let x = gridStep; x < width; x += gridStep) {
+            ctx.moveTo(x + 0.5, 0);
+            ctx.lineTo(x + 0.5, height);
+          }
+          for (let y = gridStep; y < height; y += gridStep) {
+            ctx.moveTo(0, y + 0.5);
+            ctx.lineTo(width, y + 0.5);
+          }
+          ctx.stroke();
+        }
+
+        // Editorial margins & crosshairs
+        const pad = Math.min(width, height) * 0.07;
+        ctx.strokeStyle = pal.grid + (0.16 + props.gridOpacity * 0.22).toFixed(3) + ")";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(pad, pad, width - pad * 2, height - pad * 2);
+
+        // Hairline Bezier waveform ribbons
+        const centerY = height * 0.56;
+        const ampMax = height * 0.16;
+        const count = props.ribbonCount;
+        const samples = lowPower ? 36 : 64;
+
+        for (let r = 0; r < count; r++) {
+          const isPrimary = r === 0;
+          const phaseShift = r * 0.75 + cursorSmooth * Math.PI * 2;
+          const yOffset = (r - (count - 1) * 0.5) * 18;
+
+          ctx.beginPath();
+          for (let s = 0; s <= samples; s++) {
+            const u = s / samples;
+            const x = pad + u * (width - pad * 2);
+            const binIdx = Math.min(BIN_COUNT - 1, Math.floor(u * BIN_COUNT));
+            const env = Math.sin(u * Math.PI);
+            const wave = Math.sin(u * Math.PI * (3 + r) + t * (1.2 + r * 0.25) + phaseShift)
+                       * (0.35 + binsSmooth[binIdx] * (isPrimary ? 1.35 : 0.75))
+                       * env * ampMax;
+            const y = centerY + yOffset + wave;
+            if (s === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = isPrimary ? pal.accent : pal.muted;
+          ctx.lineWidth = isPrimary ? 1.6 : 0.9;
+          ctx.stroke();
+        }
+
+        // Scrubbing phase cursor crosshair
+        const cursorX = pad + cursorSmooth * (width - pad * 2);
+        ctx.strokeStyle = pal.accent;
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.moveTo(cursorX, pad);
+        ctx.lineTo(cursorX, height - pad);
+        ctx.stroke();
+
+        // Tabular typographic clock
+        if (props.showClock) {
+          const hh = String(now.getHours()).padStart(2, "0");
+          const mm = String(now.getMinutes()).padStart(2, "0");
+          const ss = String(now.getSeconds()).padStart(2, "0");
+          const timeStr = lowPower ? (hh + ":" + mm) : (hh + ":" + mm + ":" + ss);
+
+          ctx.fillStyle = pal.ink;
+          ctx.font = "500 " + Math.round(Math.min(width * 0.14, 68)) + "px ui-monospace, SFMono-Regular, Menlo, monospace";
+          ctx.textBaseline = "top";
+          ctx.fillText(timeStr, pad + 14, pad + 18);
+
+          ctx.fillStyle = pal.muted;
+          ctx.font = "400 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+          const telemetry = "CH-01  " + (audioAvailable ? "SYNC/AUDIO" : "SYNC/LFO") + (lowPower ? "  [ECO]" : "");
+          ctx.fillText(telemetry, pad + 16, pad + 18 + Math.min(width * 0.14, 68) + 10);
+        }
+
+        // Non-intrusive media state tick
+        if (mediaState && mediaState.isPlaying && mediaState.title) {
+          ctx.fillStyle = pal.muted;
+          ctx.font = "400 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+          ctx.textBaseline = "bottom";
+          const label = ("▶ " + mediaState.title + (mediaState.artist ? " — " + mediaState.artist : "")).slice(0, 42);
+          ctx.fillText(label, pad + 14, height - pad - 14);
+        }
+      }
+
+      function startLoop() { if (!visible || rafId !== null) return; lastTs = 0; rafId = requestAnimationFrame(render); }
+      function stopLoop() { if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; } }
+
+      bridge.onVisibilityChange(function (v) { visible = !!v; if (visible) startLoop(); else stopLoop(); });
+      bridge.onPointer(function (p) {
+        if (!p) return;
+        pointer.x = typeof p.x === "number" ? p.x : pointer.x;
+        pointer.y = typeof p.y === "number" ? p.y : pointer.y;
+        pointer.active = p.phase !== "up";
+      });
+      bridge.onThemeChange(function (isDark) { darkMode = !!isDark; });
+      bridge.onPowerChange(function (pw) {
+        if (!pw) return;
+        lowPower = !!(pw.isPowerSaveMode || (pw.thermalStatus && pw.thermalStatus !== "nominal"));
+      });
+      bridge.onMediaChange(function (m) {
+        mediaState = m || { isPlaying: false, title: "", artist: "" };
+      });
+      bridge.onAudioSpectrum(function (payload) {
+        if (!payload || !Array.isArray(payload.bins) || payload.bins.length === 0) {
+          audioAvailable = false;
+          return;
+        }
+        audioAvailable = payload.available !== false;
+        const bins = payload.bins;
+        for (let i = 0; i < BIN_COUNT; i++) {
+          const idx = Math.min(bins.length - 1, Math.floor((i / BIN_COUNT) * bins.length));
+          binsTarget[i] = Math.max(0, Math.min(1, bins[idx]));
+        }
+      });
+      bridge.onPropertiesChange(applyProperties);
+
+      if (visible) startLoop();
+    })();
+  </script>
+</body>
+</html>

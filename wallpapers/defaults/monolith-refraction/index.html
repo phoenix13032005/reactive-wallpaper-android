@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Monolith Refraction</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0c0f16; }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <script>
+    (function () {
+      const bridge = window.wallpaperBridge || {
+        version: "1.0.0",
+        getInitialState: function () {
+          return {
+            visible: true, targetFps: 60, darkMode: true,
+            pointer: { x: 0.5, y: 0.5, phase: "up" },
+            gyro: { x: 0, y: 0, z: 0 },
+            power: { isPowerSaveMode: false, thermalStatus: "nominal" },
+            properties: {}
+          };
+        },
+        onVisibilityChange: function () { return function () {}; },
+        onPointer: function () { return function () {}; },
+        onGyro: function () { return function () {}; },
+        onThemeChange: function () { return function () {}; },
+        onPowerChange: function () { return function () {}; },
+        onMediaChange: function () { return function () {}; },
+        onAudioSpectrum: function () { return function () {}; },
+        onPropertiesChange: function () { return function () {}; }
+      };
+
+      const canvas = document.getElementById("scene");
+      const state = bridge.getInitialState();
+
+      let visible = state.visible !== false;
+      let baseFps = state.targetFps || 60;
+      let darkMode = !!state.darkMode;
+      let themeMix = darkMode ? 1 : 0;
+      let lowPower = !!(state.power && (state.power.isPowerSaveMode || (state.power.thermalStatus && state.power.thermalStatus !== "nominal")));
+
+      const props = {
+        glassRoughness: 0.25,
+        dispersion: 0.65,
+        contourDensity: 12,
+        springStiffness: 1.0
+      };
+
+      function applyProperties(p) {
+        if (!p || typeof p !== "object") return;
+        if (typeof p.glassRoughness === "number" && isFinite(p.glassRoughness)) props.glassRoughness = Math.max(0, Math.min(1, p.glassRoughness));
+        if (typeof p.dispersion === "number" && isFinite(p.dispersion)) props.dispersion = Math.max(0, Math.min(1.5, p.dispersion));
+        if (typeof p.contourDensity === "number" && isFinite(p.contourDensity)) props.contourDensity = Math.max(4, Math.min(24, p.contourDensity));
+        if (typeof p.springStiffness === "number" && isFinite(p.springStiffness)) props.springStiffness = Math.max(0.2, Math.min(2.0, p.springStiffness));
+      }
+      applyProperties(state.properties);
+
+      const gyroTarget = { x: state.gyro ? state.gyro.x : 0, y: state.gyro ? state.gyro.y : 0 };
+      const pointerTiltTarget = { x: 0, y: 0 };
+      const tilt = { x: 0, y: 0, vx: 0, vy: 0 };
+
+      let width = 1, height = 1, dpr = 1;
+      const gl = canvas.getContext("webgl", { alpha: false, antialias: false });
+      const ctx2d = gl ? null : canvas.getContext("2d", { alpha: false });
+
+      let program = null, uniforms = {};
+      if (gl) {
+        const vsSrc = `
+          attribute vec2 aPos;
+          void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+        `;
+        const fsSrc = `
+          precision highp float;
+          uniform vec2 uRes;
+          uniform float uTime;
+          uniform vec2 uTilt;
+          uniform float uTheme;
+          uniform float uRoughness;
+          uniform float uDispersion;
+          uniform float uContours;
+          uniform float uLowPower;
+
+          mat2 rot(float a) {
+            float c = cos(a), s = sin(a);
+            return mat2(c, -s, s, c);
+          }
+
+          float sdRoundBox(vec3 p, vec3 b, float r) {
+            vec3 q = abs(p) - b;
+            return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
+          }
+
+          float mapScene(vec3 p) {
+            p.y -= sin(uTime * 0.7) * 0.05;
+            p.xz *= rot(uTilt.x * 0.65 + sin(uTime * 0.3) * 0.08);
+            p.yz *= rot(uTilt.y * 0.55);
+            return sdRoundBox(p, vec3(0.46, 0.88, 0.14), 0.045);
+          }
+
+          vec3 calcNormal(vec3 p) {
+            vec2 e = vec2(0.002, 0.0);
+            return normalize(vec3(
+              mapScene(p + e.xyy) - mapScene(p - e.xyy),
+              mapScene(p + e.yxy) - mapScene(p - e.yxy),
+              mapScene(p + e.yyx) - mapScene(p - e.yyx)
+            ));
+          }
+
+          vec3 horizonBg(vec3 rd) {
+            vec3 darkTop = vec3(0.04, 0.06, 0.11);
+            vec3 darkBot = vec3(0.11, 0.15, 0.24);
+            vec3 lightTop = vec3(0.92, 0.90, 0.85);
+            vec3 lightBot = vec3(0.76, 0.79, 0.84);
+            vec3 top = mix(lightTop, darkTop, uTheme);
+            vec3 bot = mix(lightBot, darkBot, uTheme);
+            float h = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
+            vec3 col = mix(bot, top, pow(h, 0.85));
+            float contour = abs(fract((rd.y + uTime * 0.02) * uContours) - 0.5);
+            float line = 1.0 - smoothstep(0.0, 0.035, contour);
+            vec3 lineCol = mix(vec3(0.25, 0.28, 0.34), vec3(0.45, 0.58, 0.82), uTheme);
+            return mix(col, lineCol, line * 0.14);
+          }
+
+          void main() {
+            vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / min(uRes.x, uRes.y);
+            vec3 ro = vec3(0.0, 0.0, 2.8);
+            vec3 rd = normalize(vec3(uv, -1.6));
+
+            float t = 0.0;
+            float hit = -1.0;
+            int steps = uLowPower > 0.5 ? 28 : 48;
+            for (int i = 0; i < 48; i++) {
+              if (i >= steps) break;
+              vec3 p = ro + rd * t;
+              float d = mapScene(p);
+              if (d < 0.002) { hit = t; break; }
+              if (t > 6.0) break;
+              t += d * 0.85;
+            }
+
+            vec3 col = horizonBg(rd);
+
+            // Soft contact shadow below monolith
+            float shadow = exp(-length(uv - vec2(uTilt.x * 0.08, -0.58)) * 4.5) * 0.35;
+            col *= (1.0 - shadow);
+
+            if (hit > 0.0) {
+              vec3 p = ro + rd * hit;
+              vec3 n = calcNormal(p);
+              float fresnel = pow(1.0 - max(dot(-rd, n), 0.0), 3.0);
+              vec3 refl = reflect(rd, n);
+              vec3 reflCol = horizonBg(refl);
+
+              vec3 refrCol;
+              if (uLowPower > 0.5) {
+                refrCol = horizonBg(refract(rd, n, 0.72));
+              } else {
+                float disp = uDispersion * 0.045;
+                float r = horizonBg(refract(rd, n, 0.72 - disp)).r;
+                float g = horizonBg(refract(rd, n, 0.72)).g;
+                float b = horizonBg(refract(rd, n, 0.72 + disp)).b;
+                refrCol = vec3(r, g, b);
+              }
+
+              float caustic = pow(max(0.0, sin(p.x * 8.0 + uTime) * cos(p.y * 6.0 - uTime * 0.8)), 2.0);
+              vec3 causticTint = mix(vec3(1.0, 0.88, 0.70), vec3(0.58, 0.78, 1.0), uTheme);
+              vec3 glass = mix(refrCol, reflCol, fresnel * (0.65 - uRoughness * 0.35));
+              glass += causticTint * caustic * (0.22 + uRoughness * 0.15);
+
+              // Etched contour lines on slab face
+              float etch = 1.0 - smoothstep(0.0, 0.04, abs(fract(p.y * uContours * 0.5) - 0.5));
+              glass += causticTint * etch * 0.08;
+
+              vec3 rim = mix(vec3(1.0, 0.94, 0.84), vec3(0.68, 0.84, 1.0), uTheme);
+              col = mix(glass, rim, fresnel * 0.65);
+            }
+
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `;
+
+        function compile(type, src) {
+          const sh = gl.createShader(type);
+          gl.shaderSource(sh, src);
+          gl.compileShader(sh);
+          return sh;
+        }
+        const vs = compile(gl.VERTEX_SHADER, vsSrc);
+        const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+        program = gl.createProgram();
+        gl.attachShader(program, vs);
+        gl.attachShader(program, fs);
+        gl.linkProgram(program);
+        gl.useProgram(program);
+
+        const buf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+        const loc = gl.getAttribLocation(program, "aPos");
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+        uniforms = {
+          uRes: gl.getUniformLocation(program, "uRes"),
+          uTime: gl.getUniformLocation(program, "uTime"),
+          uTilt: gl.getUniformLocation(program, "uTilt"),
+          uTheme: gl.getUniformLocation(program, "uTheme"),
+          uRoughness: gl.getUniformLocation(program, "uRoughness"),
+          uDispersion: gl.getUniformLocation(program, "uDispersion"),
+          uContours: gl.getUniformLocation(program, "uContours"),
+          uLowPower: gl.getUniformLocation(program, "uLowPower")
+        };
+      }
+
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, lowPower ? 1.25 : 2);
+        width = Math.max(1, window.innerWidth);
+        height = Math.max(1, window.innerHeight);
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+        if (gl) gl.viewport(0, 0, canvas.width, canvas.height);
+        else if (ctx2d) ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener("resize", resize);
+      resize();
+
+      let rafId = null, lastTs = 0;
+
+      function render(ts) {
+        if (!visible) { rafId = null; return; }
+        rafId = requestAnimationFrame(render);
+
+        const targetFps = lowPower ? Math.min(baseFps, 30) : baseFps;
+        if (lastTs && ts - lastTs < (1000 / Math.max(1, targetFps)) * 0.9) return;
+        const dt = lastTs ? Math.min(ts - lastTs, 50) : 16.67;
+        lastTs = ts;
+        const dtSec = dt * 0.001;
+
+        themeMix += ((darkMode ? 1 : 0) - themeMix) * Math.min(1, dtSec * 4);
+
+        // Spring-damped tilt
+        const tx = gyroTarget.x * 0.7 + pointerTiltTarget.x * 0.55;
+        const ty = gyroTarget.y * 0.7 + pointerTiltTarget.y * 0.55;
+        const k = 28 * props.springStiffness;
+        const damp = 7.5;
+        tilt.vx += ((tx - tilt.x) * k - tilt.vx * damp) * dtSec;
+        tilt.vy += ((ty - tilt.y) * k - tilt.vy * damp) * dtSec;
+        tilt.x += tilt.vx * dtSec;
+        tilt.y += tilt.vy * dtSec;
+
+        if (gl && program) {
+          gl.uniform2f(uniforms.uRes, canvas.width, canvas.height);
+          gl.uniform1f(uniforms.uTime, ts * 0.001);
+          gl.uniform2f(uniforms.uTilt, tilt.x, tilt.y);
+          gl.uniform1f(uniforms.uTheme, themeMix);
+          gl.uniform1f(uniforms.uRoughness, props.glassRoughness);
+          gl.uniform1f(uniforms.uDispersion, props.dispersion);
+          gl.uniform1f(uniforms.uContours, props.contourDensity);
+          gl.uniform1f(uniforms.uLowPower, lowPower ? 1.0 : 0.0);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        } else if (ctx2d) {
+          ctx2d.fillStyle = darkMode ? "#0c0f16" : "#eae6dc";
+          ctx2d.fillRect(0, 0, width, height);
+          const mw = Math.min(width, height) * 0.34;
+          const mh = mw * 1.85;
+          const cx = width * 0.5 + tilt.x * 24;
+          const cy = height * 0.5 + tilt.y * 24;
+          ctx2d.fillStyle = darkMode ? "rgba(120,165,240,0.16)" : "rgba(40,60,90,0.12)";
+          ctx2d.strokeStyle = darkMode ? "rgba(180,215,255,0.55)" : "rgba(60,70,90,0.5)";
+          ctx2d.lineWidth = 2;
+          ctx2d.fillRect(cx - mw * 0.5, cy - mh * 0.5, mw, mh);
+          ctx2d.strokeRect(cx - mw * 0.5, cy - mh * 0.5, mw, mh);
+        }
+      }
+
+      function startLoop() { if (!visible || rafId !== null) return; lastTs = 0; rafId = requestAnimationFrame(render); }
+      function stopLoop() { if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; } }
+
+      bridge.onVisibilityChange(function (v) { visible = !!v; if (visible) startLoop(); else stopLoop(); });
+      bridge.onPointer(function (p) {
+        if (!p) return;
+        if (p.phase === "up") {
+          pointerTiltTarget.x = 0;
+          pointerTiltTarget.y = 0;
+        } else {
+          pointerTiltTarget.x = ((typeof p.x === "number" ? p.x : 0.5) - 0.5) * 2;
+          pointerTiltTarget.y = ((typeof p.y === "number" ? p.y : 0.5) - 0.5) * 2;
+        }
+      });
+      bridge.onGyro(function (g) {
+        if (!g) return;
+        gyroTarget.x = typeof g.x === "number" ? g.x : 0;
+        gyroTarget.y = typeof g.y === "number" ? g.y : 0;
+      });
+      bridge.onThemeChange(function (isDark) { darkMode = !!isDark; });
+      bridge.onPowerChange(function (pw) {
+        if (!pw) return;
+        const nextLow = !!(pw.isPowerSaveMode || (pw.thermalStatus && pw.thermalStatus !== "nominal"));
+        if (nextLow !== lowPower) { lowPower = nextLow; resize(); }
+      });
+      bridge.onPropertiesChange(applyProperties);
+
+      if (visible) startLoop();
+    })();
+  </script>
+</body>
+</html>

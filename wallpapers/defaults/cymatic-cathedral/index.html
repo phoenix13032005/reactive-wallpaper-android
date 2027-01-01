@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Cymatic Cathedral</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #070910; }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <script>
+    (function () {
+      const bridge = window.wallpaperBridge || {
+        version: "1.0.0",
+        getInitialState: function () {
+          return {
+            visible: true, targetFps: 60, darkMode: true,
+            pointer: { x: 0.5, y: 0.5, phase: "up" },
+            power: { isPowerSaveMode: false, thermalStatus: "nominal" },
+            media: { isPlaying: false, accentColor: null },
+            audioAvailable: false,
+            properties: {}
+          };
+        },
+        onVisibilityChange: function () { return function () {}; },
+        onPointer: function () { return function () {}; },
+        onGyro: function () { return function () {}; },
+        onThemeChange: function () { return function () {}; },
+        onPowerChange: function () { return function () {}; },
+        onMediaChange: function () { return function () {}; },
+        onAudioSpectrum: function () { return function () {}; },
+        onPropertiesChange: function () { return function () {}; }
+      };
+
+      const canvas = document.getElementById("scene");
+      const ctx = canvas.getContext("2d", { alpha: false });
+      const state = bridge.getInitialState();
+
+      let visible = state.visible !== false;
+      let baseFps = state.targetFps || 60;
+      let darkMode = !!state.darkMode;
+      let lowPower = !!(state.power && (state.power.isPowerSaveMode || (state.power.thermalStatus && state.power.thermalStatus !== "nominal")));
+      let audioAvailable = !!state.audioAvailable;
+
+      const props = {
+        symmetryOrder: 8,
+        bloomIntensity: 1.0,
+        harmonicDrift: 0.8,
+        idleFallback: true
+      };
+
+      function applyProperties(p) {
+        if (!p || typeof p !== "object") return;
+        if (typeof p.symmetryOrder === "number" && isFinite(p.symmetryOrder)) props.symmetryOrder = Math.max(4, Math.min(16, Math.round(p.symmetryOrder)));
+        if (typeof p.bloomIntensity === "number" && isFinite(p.bloomIntensity)) props.bloomIntensity = Math.max(0.2, Math.min(2.0, p.bloomIntensity));
+        if (typeof p.harmonicDrift === "number" && isFinite(p.harmonicDrift)) props.harmonicDrift = Math.max(0.0, Math.min(2.0, p.harmonicDrift));
+        if (typeof p.idleFallback === "boolean") props.idleFallback = p.idleFallback;
+      }
+      applyProperties(state.properties);
+
+      let mediaAccent = null;
+      function parseHex(hex) {
+        if (typeof hex !== "string") return null;
+        const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+        if (!m) return null;
+        const v = parseInt(m[1], 16);
+        return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+      }
+      if (state.media && state.media.accentColor) mediaAccent = parseHex(state.media.accentColor);
+
+      const audioSmooth = { low: 0.18, mid: 0.14, high: 0.12 };
+      const audioTarget = { low: 0, mid: 0, high: 0 };
+      let phaseWarp = 0, phaseWarpVel = 0, lastPointerX = 0.5;
+
+      const dust = [];
+      for (let i = 0; i < 160; i++) {
+        dust.push({
+          r: 0.12 + Math.random() * 0.84,
+          a: Math.random() * Math.PI * 2,
+          speed: (Math.random() - 0.5) * 0.35,
+          size: 0.8 + Math.random() * 1.8
+        });
+      }
+
+      let width = 1, height = 1, dpr = 1;
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        width = Math.max(1, window.innerWidth);
+        height = Math.max(1, window.innerHeight);
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener("resize", resize);
+      resize();
+
+      let rafId = null, lastTs = 0, rotation = 0;
+
+      function render(ts) {
+        if (!visible) { rafId = null; return; }
+        rafId = requestAnimationFrame(render);
+
+        const targetFps = lowPower ? Math.min(baseFps, 30) : baseFps;
+        if (lastTs && ts - lastTs < (1000 / Math.max(1, targetFps)) * 0.9) return;
+        const dt = lastTs ? Math.min(ts - lastTs, 50) : 16.67;
+        lastTs = ts;
+        const dtSec = dt * 0.001;
+        const t = ts * 0.001;
+
+        if (audioAvailable) {
+          audioSmooth.low += (audioTarget.low - audioSmooth.low) * Math.min(1, dtSec * 12);
+          audioSmooth.mid += (audioTarget.mid - audioSmooth.mid) * Math.min(1, dtSec * 10);
+          audioSmooth.high += (audioTarget.high - audioSmooth.high) * Math.min(1, dtSec * 14);
+        } else if (props.idleFallback) {
+          const lfo1 = 0.22 + 0.14 * Math.sin(t * 0.75);
+          const lfo2 = 0.18 + 0.12 * Math.sin(t * 1.15 + 1.2);
+          const lfo3 = 0.15 + 0.12 * Math.cos(t * 1.6);
+          audioSmooth.low += (lfo1 - audioSmooth.low) * Math.min(1, dtSec * 4);
+          audioSmooth.mid += (lfo2 - audioSmooth.mid) * Math.min(1, dtSec * 4);
+          audioSmooth.high += (lfo3 - audioSmooth.high) * Math.min(1, dtSec * 4);
+        } else {
+          audioSmooth.low *= 0.95; audioSmooth.mid *= 0.95; audioSmooth.high *= 0.95;
+        }
+
+        phaseWarp += phaseWarpVel * dtSec;
+        phaseWarpVel *= Math.pow(0.08, dtSec);
+        rotation += dtSec * props.harmonicDrift * (0.18 + audioSmooth.mid * 0.45);
+
+        const cx = width * 0.5, cy = height * 0.5;
+        const maxR = Math.min(width, height) * 0.44;
+
+        ctx.globalCompositeOperation = "source-over";
+        ctx.fillStyle = darkMode ? "#070910" : "#f3f1eb";
+        ctx.fillRect(0, 0, width, height);
+
+        const baseRgb = mediaAccent || (darkMode ? [130, 178, 255] : [45, 78, 138]);
+        const warmRgb = darkMode ? [242, 198, 122] : [168, 108, 42];
+        const bloom = props.bloomIntensity;
+        const folds = props.symmetryOrder;
+
+        if (darkMode) ctx.globalCompositeOperation = "lighter";
+
+        // Concentric Chladni standing-wave rings
+        const ringCount = lowPower ? 5 : 8;
+        for (let rIdx = 1; rIdx <= ringCount; rIdx++) {
+          const baseRadius = (rIdx / ringCount) * maxR * (0.92 + audioSmooth.low * 0.16);
+          const dir = rIdx % 2 === 0 ? 1 : -1;
+          const rot = rotation * dir + phaseWarp * (rIdx * 0.12);
+          const amp = (4 + rIdx * 2.2) * (0.4 + audioSmooth.mid * 1.4);
+
+          ctx.beginPath();
+          const steps = lowPower ? 72 : 128;
+          for (let s = 0; s <= steps; s++) {
+            const theta = (s / steps) * Math.PI * 2;
+            const standing = Math.sin(folds * theta + rot) * Math.cos(rIdx * 0.7 - t * 0.8);
+            const rr = baseRadius + standing * amp;
+            const px = cx + Math.cos(theta) * rr;
+            const py = cy + Math.sin(theta) * rr;
+            if (s === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          const alpha = Math.min(0.85, (0.14 + (rIdx / ringCount) * 0.18) * bloom);
+          ctx.strokeStyle = "rgba(" + baseRgb[0] + "," + baseRgb[1] + "," + baseRgb[2] + "," + alpha.toFixed(3) + ")";
+          ctx.lineWidth = 1.2 + audioSmooth.low * 0.8;
+          ctx.stroke();
+        }
+
+        // Sacred filament arcs
+        for (let f = 0; f < folds; f++) {
+          const a = (f / folds) * Math.PI * 2 + rotation * 0.5 + phaseWarp;
+          const inner = maxR * 0.15;
+          const outer = maxR * (0.85 + audioSmooth.high * 0.15);
+          ctx.beginPath();
+          ctx.moveTo(cx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
+          const ctrlA = a + Math.sin(t + f) * 0.28;
+          ctx.quadraticCurveTo(
+            cx + Math.cos(ctrlA) * (maxR * 0.55),
+            cy + Math.sin(ctrlA) * (maxR * 0.55),
+            cx + Math.cos(a) * outer,
+            cy + Math.sin(a) * outer
+          );
+          const arcAlpha = Math.min(0.75, (0.12 + audioSmooth.high * 0.35) * bloom);
+          ctx.strokeStyle = "rgba(" + warmRgb[0] + "," + warmRgb[1] + "," + warmRgb[2] + "," + arcAlpha.toFixed(3) + ")";
+          ctx.lineWidth = 1.0;
+          ctx.stroke();
+        }
+
+        // Nodal dust particles
+        const dustCount = lowPower ? 70 : dust.length;
+        for (let i = 0; i < dustCount; i++) {
+          const d = dust[i];
+          d.a += dtSec * d.speed * (0.6 + props.harmonicDrift);
+          const nodalPull = Math.cos(folds * (d.a + rotation * 0.3)) * 0.04;
+          const rr = (d.r + nodalPull + audioSmooth.low * 0.05) * maxR;
+          const px = cx + Math.cos(d.a + phaseWarp * 0.3) * rr;
+          const py = cy + Math.sin(d.a + phaseWarp * 0.3) * rr;
+          const spark = 0.22 + audioSmooth.high * 0.55;
+          ctx.fillStyle = "rgba(" + warmRgb[0] + "," + warmRgb[1] + "," + warmRgb[2] + "," + Math.min(0.9, spark * bloom).toFixed(3) + ")";
+          ctx.beginPath();
+          ctx.arc(px, py, d.size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalCompositeOperation = "source-over";
+      }
+
+      function startLoop() { if (!visible || rafId !== null) return; lastTs = 0; rafId = requestAnimationFrame(render); }
+      function stopLoop() { if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; } }
+
+      bridge.onVisibilityChange(function (v) { visible = !!v; if (visible) startLoop(); else stopLoop(); });
+      bridge.onPointer(function (p) {
+        if (!p) return;
+        const nx = typeof p.x === "number" ? p.x : lastPointerX;
+        if (p.phase === "move") phaseWarpVel += (nx - lastPointerX) * 14;
+        lastPointerX = nx;
+      });
+      bridge.onThemeChange(function (isDark) { darkMode = !!isDark; });
+      bridge.onPowerChange(function (pw) {
+        if (!pw) return;
+        lowPower = !!(pw.isPowerSaveMode || (pw.thermalStatus && pw.thermalStatus !== "nominal"));
+      });
+      bridge.onMediaChange(function (m) {
+        mediaAccent = (m && m.accentColor) ? parseHex(m.accentColor) : null;
+      });
+      bridge.onAudioSpectrum(function (payload) {
+        if (!payload || !Array.isArray(payload.bins) || payload.bins.length === 0) {
+          audioAvailable = false;
+          return;
+        }
+        audioAvailable = payload.available !== false;
+        const bins = payload.bins;
+        const n = bins.length;
+        const third = Math.max(1, Math.floor(n / 3));
+        let l = 0, m = 0, h = 0;
+        for (let i = 0; i < n; i++) {
+          if (i < third) l += bins[i];
+          else if (i < third * 2) m += bins[i];
+          else h += bins[i];
+        }
+        audioTarget.low = Math.min(1, l / third);
+        audioTarget.mid = Math.min(1, m / third);
+        audioTarget.high = Math.min(1, h / Math.max(1, n - third * 2));
+      });
+      bridge.onPropertiesChange(applyProperties);
+
+      if (visible) startLoop();
+    })();
+  </script>
+</body>
+</html>

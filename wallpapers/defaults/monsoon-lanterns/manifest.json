@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "id": "monsoon-lanterns",
+  "name": "Monsoon Lanterns",
+  "version": "1.0.0",
+  "author": {
+    "name": "Reactive Wallpaper Engine",
+    "url": "https://github.com/phoenix13032005/reactive-wallpaper-android"
+  },
+  "license": "MIT",
+  "type": "web",
+  "entry": "index.html",
+  "preview": "preview.png",
+  "capabilities": {
+    "pointer": true,
+    "gyro": true,
+    "theme": true,
+    "power": true,
+    "media": false,
+    "audio": false
+  },
+  "performance": {
+    "recommendedFps": 60,
+    "maxFps": 60,
+    "pauseWhenHidden": true,
+    "requiresWebGl": false
+  },
+  "properties": [
+    {
+      "key": "lanternCount",
+      "label": "Lantern Count",
+      "type": "range",
+      "min": 6,
+      "max": 36,
+      "step": 1,
+      "default": 18
+    },
+    {
+      "key": "rainIntensity",
+      "label": "Rain Intensity",
+      "type": "range",
+      "min": 0.0,
+      "max": 1.5,
+      "step": 0.1,
+      "default": 0.7
+    },
+    {
+      "key": "windBias",
+      "label": "Wind Bias",
+      "type": "range",
+      "min": -1.5,
+      "max": 1.5,
+      "step": 0.1,
+      "default": 0.3
+    },
+    {
+      "key": "batteryTint",
+      "label": "Battery Warmth Tint",
+      "type": "boolean",
+      "default": true
+    }
+  ]
+}

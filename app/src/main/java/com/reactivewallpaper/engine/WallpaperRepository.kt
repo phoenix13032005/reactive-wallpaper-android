@@ -22,8 +22,9 @@ data class LoadedWallpaperPackage(
 
 /**
  * Manages installed `.wwp` packages under `context.filesDir/wallpapers/<id>`,
- * materializes the built-in demo package so it uses the exact same internal-storage
- * loader path, and persists the active wallpaper ID in SharedPreferences.
+ * materializes all 6 built-in packages (the Phase 1 demo + 5 flagship defaults)
+ * so they use the exact same internal-storage loader path, and persists the
+ * active wallpaper ID in SharedPreferences.
  */
 class WallpaperRepository(private val context: Context) {
 
@@ -33,7 +34,18 @@ class WallpaperRepository(private val context: Context) {
         const val KEY_ACTIVE_WALLPAPER_ID = "active_wallpaper_id"
         const val KEY_PROPERTIES_REVISION = "properties_revision"
         private const val DEMO_ASSET_DIR = "demo"
+        private const val DEFAULTS_ASSET_ROOT = "defaults"
         const val BUILTIN_DEMO_ID = "com.reactivewallpaper.demo"
+
+        val BUILTIN_DEFAULT_IDS = listOf(
+            "kintsugi-tide",
+            "cymatic-cathedral",
+            "monolith-refraction",
+            "monsoon-lanterns",
+            "chronicle-oscilloscope"
+        )
+
+        val ALL_BUILTIN_IDS: Set<String> = (listOf(BUILTIN_DEMO_ID) + BUILTIN_DEFAULT_IDS).toSet()
     }
 
     private val appContext = context.applicationContext
@@ -72,7 +84,7 @@ class WallpaperRepository(private val context: Context) {
     }
 
     fun useBuiltInDemo(): LoadedWallpaperPackage? {
-        val demo = ensureBuiltInDemoInstalled()
+        val demo = ensureBuiltInPackageInstalled(DEMO_ASSET_DIR, BUILTIN_DEMO_ID)
         if (demo != null) {
             setActiveWallpaperId(demo.manifest.id)
         } else {
@@ -82,26 +94,38 @@ class WallpaperRepository(private val context: Context) {
     }
 
     fun listInstalledPackages(): List<LoadedWallpaperPackage> {
-        val demo = ensureBuiltInDemoInstalled()
-        val demoId = demo?.manifest?.id ?: BUILTIN_DEMO_ID
         val packages = mutableListOf<LoadedWallpaperPackage>()
-        if (demo != null) {
+        val seenIds = HashSet<String>()
+
+        ensureBuiltInPackageInstalled(DEMO_ASSET_DIR, BUILTIN_DEMO_ID)?.let { demo ->
             packages.add(demo)
+            seenIds.add(demo.manifest.id)
         }
+
+        for (defaultId in BUILTIN_DEFAULT_IDS) {
+            ensureBuiltInPackageInstalled("$DEFAULTS_ASSET_ROOT/$defaultId", defaultId)?.let { pkg ->
+                if (seenIds.add(pkg.manifest.id)) {
+                    packages.add(pkg)
+                }
+            }
+        }
+
         val dirs = wallpapersRoot.listFiles() ?: emptyArray()
         dirs.asSequence()
-            .filter { it.isDirectory && !it.name.startsWith(".") && it.name != demoId }
+            .filter { it.isDirectory && !it.name.startsWith(".") && it.name !in seenIds }
             .sortedBy { it.name.lowercase() }
             .mapNotNull { loadInstalledPackage(it.name, isBuiltIn = false) }
             .forEach { packages.add(it) }
+
         return packages
     }
 
     fun getPackageById(id: String): LoadedWallpaperPackage? {
-        val demoManifest = loadBuiltInDemoManifest()
-        val demoId = demoManifest?.id ?: BUILTIN_DEMO_ID
-        if (id == demoId) {
-            return ensureBuiltInDemoInstalled()
+        if (id == BUILTIN_DEMO_ID) {
+            return ensureBuiltInPackageInstalled(DEMO_ASSET_DIR, BUILTIN_DEMO_ID)
+        }
+        if (id in BUILTIN_DEFAULT_IDS) {
+            return ensureBuiltInPackageInstalled("$DEFAULTS_ASSET_ROOT/$id", id)
         }
         return loadInstalledPackage(id, isBuiltIn = false)
     }
@@ -132,8 +156,7 @@ class WallpaperRepository(private val context: Context) {
     }
 
     fun deletePackage(id: String): Boolean {
-        val demoId = loadBuiltInDemoManifest()?.id ?: BUILTIN_DEMO_ID
-        if (id == demoId || id.isBlank() || id.contains("..") || id.contains("/") || id.contains("\\")) {
+        if (id in ALL_BUILTIN_IDS || id.isBlank() || id.contains("..") || id.contains("/") || id.contains("\\")) {
             return false
         }
         val packageDir = File(wallpapersRoot, id)
@@ -155,28 +178,29 @@ class WallpaperRepository(private val context: Context) {
      * Falls back to the built-in demo package if the active package is missing or corrupted.
      */
     fun getActivePackage(): LoadedWallpaperPackage? {
-        val demoManifest = loadBuiltInDemoManifest()
-        val demoId = demoManifest?.id ?: BUILTIN_DEMO_ID
         val activeId = getActiveWallpaperId()
-
-        if (activeId == demoId) {
-            return ensureBuiltInDemoInstalled()
-        }
-
-        val installed = loadInstalledPackage(activeId, isBuiltIn = false)
-        if (installed != null) {
-            return installed
+        val resolved = getPackageById(activeId)
+        if (resolved != null) {
+            return resolved
         }
 
         Log.w(TAG, "Active package '$activeId' is missing or invalid; falling back to built-in demo.")
-        setActiveWallpaperId(demoId)
-        return ensureBuiltInDemoInstalled()
+        setActiveWallpaperId(BUILTIN_DEMO_ID)
+        return ensureBuiltInPackageInstalled(DEMO_ASSET_DIR, BUILTIN_DEMO_ID)
     }
 
     fun ensureBuiltInDemoInstalled(): LoadedWallpaperPackage? {
-        val demoManifest = loadBuiltInDemoManifest() ?: return null
-        val existing = loadInstalledPackage(demoManifest.id, isBuiltIn = true)
-        if (existing != null && existing.manifest.version == demoManifest.version) {
+        return ensureBuiltInPackageInstalled(DEMO_ASSET_DIR, BUILTIN_DEMO_ID)
+    }
+
+    private fun ensureBuiltInPackageInstalled(
+        assetSubdir: String,
+        expectedId: String
+    ): LoadedWallpaperPackage? {
+        val bundledManifest = loadAssetManifest(assetSubdir) ?: return null
+        val id = bundledManifest.id.ifBlank { expectedId }
+        val existing = loadInstalledPackage(id, isBuiltIn = true)
+        if (existing != null && existing.manifest.version == bundledManifest.version) {
             return existing
         }
 
@@ -184,34 +208,34 @@ class WallpaperRepository(private val context: Context) {
             if (!wallpapersRoot.exists()) {
                 wallpapersRoot.mkdirs()
             }
-            val demoDir = File(wallpapersRoot, demoManifest.id)
-            if (!demoDir.exists()) {
-                demoDir.mkdirs()
+            val targetDir = File(wallpapersRoot, id)
+            if (!targetDir.exists()) {
+                targetDir.mkdirs()
             }
-            val assetFiles = appContext.assets.list(DEMO_ASSET_DIR) ?: emptyArray()
+            val assetFiles = appContext.assets.list(assetSubdir) ?: emptyArray()
             for (fileName in assetFiles) {
-                val outFile = File(demoDir, fileName)
-                appContext.assets.open("$DEMO_ASSET_DIR/$fileName").use { input ->
+                val outFile = File(targetDir, fileName)
+                appContext.assets.open("$assetSubdir/$fileName").use { input ->
                     FileOutputStream(outFile).use { output ->
                         input.copyTo(output)
                     }
                 }
             }
-            loadInstalledPackage(demoManifest.id, isBuiltIn = true)
+            loadInstalledPackage(id, isBuiltIn = true)
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed to materialize built-in demo package to internal storage", t)
+            Log.e(TAG, "Failed to materialize built-in package '$id' from '$assetSubdir'", t)
             null
         }
     }
 
-    private fun loadBuiltInDemoManifest(): WallpaperManifest? {
+    private fun loadAssetManifest(assetSubdir: String): WallpaperManifest? {
         return try {
-            val json = appContext.assets.open("$DEMO_ASSET_DIR/${WallpaperPackageImporter.MANIFEST_FILENAME}")
+            val json = appContext.assets.open("$assetSubdir/${WallpaperPackageImporter.MANIFEST_FILENAME}")
                 .bufferedReader(StandardCharsets.UTF_8)
                 .use { it.readText() }
             WallpaperManifestParser.parse(json)
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed to parse built-in demo manifest.json", t)
+            Log.e(TAG, "Failed to parse built-in manifest.json in '$assetSubdir'", t)
             null
         }
     }

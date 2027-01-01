@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "id": "cymatic-cathedral",
+  "name": "Cymatic Cathedral",
+  "version": "1.0.0",
+  "author": {
+    "name": "Reactive Wallpaper Engine",
+    "url": "https://github.com/phoenix13032005/reactive-wallpaper-android"
+  },
+  "license": "MIT",
+  "type": "web",
+  "entry": "index.html",
+  "preview": "preview.png",
+  "capabilities": {
+    "pointer": true,
+    "gyro": false,
+    "theme": true,
+    "power": true,
+    "media": true,
+    "audio": true
+  },
+  "performance": {
+    "recommendedFps": 60,
+    "maxFps": 60,
+    "pauseWhenHidden": true,
+    "requiresWebGl": false
+  },
+  "properties": [
+    {
+      "key": "symmetryOrder",
+      "label": "Symmetry Order",
+      "type": "range",
+      "min": 4,
+      "max": 16,
+      "step": 1,
+      "default": 8
+    },
+    {
+      "key": "bloomIntensity",
+      "label": "Bloom Intensity",
+      "type": "range",
+      "min": 0.2,
+      "max": 2.0,
+      "step": 0.1,
+      "default": 1.0
+    },
+    {
+      "key": "harmonicDrift",
+      "label": "Harmonic Drift",
+      "type": "range",
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.1,
+      "default": 0.8
+    },
+    {
+      "key": "idleFallback",
+      "label": "Idle Breathing LFO",
+      "type": "boolean",
+      "default": true
+    }
+  ]
+}

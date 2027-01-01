@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Kintsugi Tide</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0b0c10;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <script>
+    (function () {
+      const bridge = window.wallpaperBridge || {
+        version: "1.0.0",
+        getInitialState: function () {
+          return {
+            visible: true,
+            targetFps: 60,
+            darkMode: true,
+            pointer: { x: 0.5, y: 0.5, phase: "up" },
+            gyro: { x: 0, y: 0, z: 0 },
+            power: { isPowerSaveMode: false, thermalStatus: "nominal", batteryLevel: 100 },
+            properties: {}
+          };
+        },
+        onVisibilityChange: function () { return function () {}; },
+        onPointer: function () { return function () {}; },
+        onGyro: function () { return function () {}; },
+        onThemeChange: function () { return function () {}; },
+        onPowerChange: function () { return function () {}; },
+        onMediaChange: function () { return function () {}; },
+        onAudioSpectrum: function () { return function () {}; },
+        onPropertiesChange: function () { return function () {}; }
+      };
+
+      const canvas = document.getElementById("scene");
+      const ctx = canvas.getContext("2d", { alpha: false });
+
+      const state = bridge.getInitialState();
+      let visible = state.visible !== false;
+      let baseFps = state.targetFps || 60;
+      let darkMode = !!state.darkMode;
+      let lowPower = !!(state.power && (state.power.isPowerSaveMode || (state.power.thermalStatus && state.power.thermalStatus !== "nominal")));
+
+      const props = {
+        inkViscosity: 0.55,
+        goldRatio: 0.5,
+        tiltGravity: 1.0,
+        paletteMode: "Obsidian/Gold"
+      };
+
+      function applyProperties(p) {
+        if (!p || typeof p !== "object") return;
+        if (typeof p.inkViscosity === "number" && isFinite(p.inkViscosity)) props.inkViscosity = Math.max(0.1, Math.min(1.0, p.inkViscosity));
+        if (typeof p.goldRatio === "number" && isFinite(p.goldRatio)) props.goldRatio = Math.max(0.1, Math.min(1.0, p.goldRatio));
+        if (typeof p.tiltGravity === "number" && isFinite(p.tiltGravity)) props.tiltGravity = Math.max(0.0, Math.min(2.0, p.tiltGravity));
+        if (typeof p.paletteMode === "string") props.paletteMode = p.paletteMode;
+      }
+      applyProperties(state.properties);
+
+      const pointer = {
+        x: state.pointer ? state.pointer.x : 0.5,
+        y: state.pointer ? state.pointer.y : 0.5,
+        px: 0.5,
+        py: 0.5,
+        active: false
+      };
+      const gyroTarget = { x: state.gyro ? state.gyro.x : 0, y: state.gyro ? state.gyro.y : 0 };
+      const gyroSmooth = { x: gyroTarget.x, y: gyroTarget.y };
+
+      let width = 1, height = 1, dpr = 1;
+      const offCanvas = document.createElement("canvas");
+      const offCtx = offCanvas.getContext("2d");
+      let gridW = 64, gridH = 96;
+      let vxField, vyField, dyeField, goldField;
+
+      function initGrid() {
+        gridW = lowPower ? 40 : 64;
+        gridH = Math.max(48, Math.round(gridW * (height / Math.max(1, width))));
+        offCanvas.width = gridW;
+        offCanvas.height = gridH;
+        const size = gridW * gridH;
+        vxField = new Float32Array(size);
+        vyField = new Float32Array(size);
+        dyeField = new Float32Array(size);
+        goldField = new Float32Array(size);
+        for (let y = 0; y < gridH; y++) {
+          for (let x = 0; x < gridW; x++) {
+            const idx = y * gridW + x;
+            const n = Math.sin(x * 0.25) * Math.cos(y * 0.18);
+            dyeField[idx] = 0.45 + 0.35 * n;
+            goldField[idx] = Math.max(0, Math.sin(x * 0.17 + y * 0.23)) * 0.45;
+          }
+        }
+      }
+
+      // Geometric kintsugi fracture lines
+      const fractures = [];
+      for (let i = 0; i < 9; i++) {
+        const x0 = Math.random();
+        const y0 = Math.random();
+        const pts = [{ x: x0, y: y0 }];
+        let cx = x0, cy = y0, ang = Math.random() * Math.PI * 2;
+        for (let s = 0; s < 5; s++) {
+          ang += (Math.random() - 0.5) * 0.85;
+          cx += Math.cos(ang) * 0.12;
+          cy += Math.sin(ang) * 0.12;
+          pts.push({ x: cx, y: cy });
+        }
+        fractures.push({ pts: pts, phase: Math.random() * Math.PI * 2 });
+      }
+
+      const shockwaves = [];
+
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        width = Math.max(1, window.innerWidth);
+        height = Math.max(1, window.innerHeight);
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        initGrid();
+      }
+      window.addEventListener("resize", resize);
+      resize();
+
+      function injectFluid(nx, ny, dvx, dvy, radiusCells, goldBoost) {
+        const cx = nx * gridW;
+        const cy = ny * gridH;
+        const r2 = radiusCells * radiusCells;
+        const x0 = Math.max(1, Math.floor(cx - radiusCells));
+        const x1 = Math.min(gridW - 2, Math.ceil(cx + radiusCells));
+        const y0 = Math.max(1, Math.floor(cy - radiusCells));
+        const y1 = Math.min(gridH - 2, Math.ceil(cy + radiusCells));
+        for (let y = y0; y <= y1; y++) {
+          for (let x = x0; x <= x1; x++) {
+            const dx = x - cx, dy = y - cy;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < r2) {
+              const w = 1 - d2 / r2;
+              const idx = y * gridW + x;
+              vxField[idx] += dvx * w;
+              vyField[idx] += dvy * w;
+              dyeField[idx] = Math.min(1.5, dyeField[idx] + 0.35 * w);
+              goldField[idx] = Math.min(1.5, goldField[idx] + goldBoost * w);
+            }
+          }
+        }
+      }
+
+      function getPalette() {
+        if (props.paletteMode === "Alabaster/Charcoal" || (!darkMode && props.paletteMode === "Obsidian/Gold")) {
+          return {
+            bg: [238, 234, 224],
+            ink: [44, 46, 52],
+            gold: [194, 152, 62],
+            rim: "rgba(255,250,235,0.55)"
+          };
+        }
+        if (props.paletteMode === "Moss/Matte #ccdf92") {
+          return darkMode
+            ? { bg: [16, 21, 16], ink: [42, 54, 40], gold: [204, 223, 146], rim: "rgba(204,223,146,0.55)" }
+            : { bg: [235, 240, 226], ink: [52, 64, 48], gold: [158, 178, 96], rim: "rgba(255,255,245,0.55)" };
+        }
+        return {
+          bg: [11, 12, 16],
+          ink: [28, 32, 42],
+          gold: [218, 178, 86],
+          rim: "rgba(246, 224, 160, 0.52)"
+        };
+      }
+
+      let rafId = null, lastTs = 0;
+
+      function render(ts) {
+        if (!visible) {
+          rafId = null;
+          return;
+        }
+        rafId = requestAnimationFrame(render);
+
+        const targetFps = lowPower ? Math.min(baseFps, 30) : baseFps;
+        const minInterval = 1000 / Math.max(1, targetFps);
+        if (lastTs && ts - lastTs < minInterval * 0.9) return;
+        const dt = lastTs ? Math.min(ts - lastTs, 50) : 16.67;
+        lastTs = ts;
+        const dtSec = dt * 0.001;
+
+        gyroSmooth.x += (gyroTarget.x - gyroSmooth.x) * Math.min(1, dt * 0.01);
+        gyroSmooth.y += (gyroTarget.y - gyroSmooth.y) * Math.min(1, dt * 0.01);
+
+        const damping = Math.pow(1 - props.inkViscosity * 0.55, dtSec * 60);
+        const gx = gyroSmooth.x * props.tiltGravity * 0.85;
+        const gy = gyroSmooth.y * props.tiltGravity * 0.85;
+        const t = ts * 0.0005;
+
+        // Curl-noise + advection step
+        const nextDye = new Float32Array(dyeField.length);
+        const nextGold = new Float32Array(goldField.length);
+
+        for (let y = 1; y < gridH - 1; y++) {
+          for (let x = 1; x < gridW - 1; x++) {
+            const idx = y * gridW + x;
+            const curlX = Math.sin(y * 0.16 + t) * 0.35 + gx;
+            const curlY = Math.cos(x * 0.16 - t * 0.9) * 0.35 + gy;
+            const vx = (vxField[idx] = vxField[idx] * damping + curlX * dtSec * 1.4);
+            const vy = (vyField[idx] = vyField[idx] * damping + curlY * dtSec * 1.4);
+
+            const sx = Math.max(0.5, Math.min(gridW - 1.5, x - vx * dtSec * 18));
+            const sy = Math.max(0.5, Math.min(gridH - 1.5, y - vy * dtSec * 18));
+            const x0 = Math.floor(sx), y0 = Math.floor(sy);
+            const fx = sx - x0, fy = sy - y0;
+            const i00 = y0 * gridW + x0;
+            const i10 = i00 + 1;
+            const i01 = i00 + gridW;
+            const i11 = i01 + 1;
+
+            const d = (dyeField[i00] * (1 - fx) + dyeField[i10] * fx) * (1 - fy) +
+                      (dyeField[i01] * (1 - fx) + dyeField[i11] * fx) * fy;
+            const g = (goldField[i00] * (1 - fx) + goldField[i10] * fx) * (1 - fy) +
+                      (goldField[i01] * (1 - fx) + goldField[i11] * fx) * fy;
+
+            nextDye[idx] = d * 0.996;
+            nextGold[idx] = g * 0.994;
+          }
+        }
+        dyeField = nextDye;
+        goldField = nextGold;
+
+        // Render fluid field to offscreen image
+        const pal = getPalette();
+        const img = offCtx.createImageData(gridW, gridH);
+        const data = img.data;
+        const goldMixBoost = props.goldRatio * 1.35;
+        for (let i = 0; i < gridW * gridH; i++) {
+          const d = Math.min(1, dyeField[i]);
+          const g = Math.min(1, goldField[i] * goldMixBoost);
+          const grain = ((i * 1103515245 + 12345) & 7) - 3.5;
+
+          const r = pal.bg[0] * (1 - d) + pal.ink[0] * d;
+          const gr = pal.bg[1] * (1 - d) + pal.ink[1] * d;
+          const b = pal.bg[2] * (1 - d) + pal.ink[2] * d;
+
+          const p = i * 4;
+          data[p] = Math.max(0, Math.min(255, r * (1 - g) + pal.gold[0] * g + grain));
+          data[p + 1] = Math.max(0, Math.min(255, gr * (1 - g) + pal.gold[1] * g + grain));
+          data[p + 2] = Math.max(0, Math.min(255, b * (1 - g) + pal.gold[2] * g + grain));
+          data[p + 3] = 255;
+        }
+        offCtx.putImageData(img, 0, 0);
+
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(offCanvas, 0, 0, width, height);
+
+        // Draw suspended kintsugi fracture lines with specular rim
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        for (let i = 0; i < fractures.length; i++) {
+          const f = fractures[i];
+          const ox = gyroSmooth.x * 16 + Math.sin(t + f.phase) * 4;
+          const oy = gyroSmooth.y * 16 + Math.cos(t * 0.8 + f.phase) * 4;
+          ctx.beginPath();
+          for (let j = 0; j < f.pts.length; j++) {
+            const px = f.pts[j].x * width + ox;
+            const py = f.pts[j].y * height + oy;
+            if (j === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.strokeStyle = pal.rim;
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+
+        // Shockwaves
+        for (let i = shockwaves.length - 1; i >= 0; i--) {
+          const sw = shockwaves[i];
+          sw.p += dtSec * 1.4;
+          if (sw.p >= 1) {
+            shockwaves.splice(i, 1);
+            continue;
+          }
+          const radius = sw.p * Math.min(width, height) * 0.35;
+          ctx.strokeStyle = "rgba(" + pal.gold[0] + "," + pal.gold[1] + "," + pal.gold[2] + "," + ((1 - sw.p) * 0.55).toFixed(3) + ")";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(sw.x * width, sw.y * height, radius, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
+      function startLoop() {
+        if (!visible || rafId !== null) return;
+        lastTs = 0;
+        rafId = requestAnimationFrame(render);
+      }
+      function stopLoop() {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      }
+
+      bridge.onVisibilityChange(function (v) {
+        visible = !!v;
+        if (visible) startLoop();
+        else stopLoop();
+      });
+      bridge.onPointer(function (p) {
+        if (!p) return;
+        const nx = typeof p.x === "number" ? p.x : pointer.x;
+        const ny = typeof p.y === "number" ? p.y : pointer.y;
+        const dvx = (nx - pointer.x) * 45;
+        const dvy = (ny - pointer.y) * 45;
+        pointer.x = nx;
+        pointer.y = ny;
+        pointer.active = p.phase !== "up";
+        injectFluid(nx, ny, dvx, dvy, lowPower ? 4 : 6, 0.55);
+        if (p.phase === "down") {
+          shockwaves.push({ x: nx, y: ny, p: 0 });
+        }
+      });
+      bridge.onGyro(function (g) {
+        if (!g) return;
+        gyroTarget.x = typeof g.x === "number" ? g.x : 0;
+        gyroTarget.y = typeof g.y === "number" ? g.y : 0;
+      });
+      bridge.onThemeChange(function (isDark) { darkMode = !!isDark; });
+      bridge.onPowerChange(function (pw) {
+        if (!pw) return;
+        const nextLow = !!(pw.isPowerSaveMode || (pw.thermalStatus && pw.thermalStatus !== "nominal"));
+        if (nextLow !== lowPower) {
+          lowPower = nextLow;
+          initGrid();
+        }
+      });
+      bridge.onPropertiesChange(applyProperties);
+
+      // Browser standalone fallback pointer listener
+      if (!window.wallpaperBridge) {
+        canvas.addEventListener("pointermove", function (e) {
+          const nx = e.clientX / width, ny = e.clientY / height;
+          injectFluid(nx, ny, (nx - pointer.x) * 40, (ny - pointer.y) * 40, 6, 0.5);
+          pointer.x = nx; pointer.y = ny;
+        });
+        canvas.addEventListener("pointerdown", function (e) {
+          shockwaves.push({ x: e.clientX / width, y: e.clientY / height, p: 0 });
+        });
+      }
+
+      if (visible) startLoop();
+    })();
+  </script>
+</body>
+</html>
