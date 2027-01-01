@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Obsidian Mercury</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #030305; }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <script>
+    (function () {
+      const bridge = window.wallpaperBridge || {
+        version: "1.0.0",
+        getInitialState: function () {
+          return {
+            visible: true,
+            targetFps: 60,
+            darkMode: true,
+            pointer: { x: 0.5, y: 0.5, phase: "up" },
+            gyro: { x: 0, y: 0, z: 0 },
+            power: { isPowerSaveMode: false, thermalStatus: "nominal" },
+            properties: {}
+          };
+        },
+        onVisibilityChange: function () { return function () {}; },
+        onPointer: function () { return function () {}; },
+        onGyro: function () { return function () {}; },
+        onThemeChange: function () { return function () {}; },
+        onPowerChange: function () { return function () {}; },
+        onPropertiesChange: function () { return function () {}; }
+      };
+
+      const canvas = document.getElementById("scene");
+      const state = bridge.getInitialState();
+
+      let visible = state.visible !== false;
+      let baseFps = state.targetFps || 60;
+      let darkMode = state.darkMode !== false;
+      let lowPower = !!(state.power && (state.power.isPowerSaveMode || (state.power.thermalStatus && state.power.thermalStatus !== "nominal")));
+
+      const props = {
+        revealDecay: 0.45,
+        swirlStrength: 1.1,
+        metallicSheen: 0.85,
+        dropletDensity: 0.75,
+        paletteLock: "reference"
+      };
+
+      function applyProperties(p) {
+        if (!p || typeof p !== "object") return;
+        if (typeof p.revealDecay === "number" && isFinite(p.revealDecay)) props.revealDecay = Math.max(0.1, Math.min(1.5, p.revealDecay));
+        if (typeof p.swirlStrength === "number" && isFinite(p.swirlStrength)) props.swirlStrength = Math.max(0.3, Math.min(2.0, p.swirlStrength));
+        if (typeof p.metallicSheen === "number" && isFinite(p.metallicSheen)) props.metallicSheen = Math.max(0.0, Math.min(1.5, p.metallicSheen));
+        if (typeof p.dropletDensity === "number" && isFinite(p.dropletDensity)) props.dropletDensity = Math.max(0.0, Math.min(1.5, p.dropletDensity));
+        if (typeof p.paletteLock === "string") props.paletteLock = p.paletteLock;
+      }
+      applyProperties(state.properties);
+
+      const gyro = { x: (state.gyro && state.gyro.x) || 0, y: (state.gyro && state.gyro.y) || 0 };
+      const gyroSmooth = { x: gyro.x, y: gyro.y };
+
+      const pointer = {
+        x: 0.5, y: 0.5, lastX: 0.5, lastY: 0.5,
+        vx: 0, vy: 0, active: false
+      };
+
+      // Ring buffer of active swirl impulses for advection & GPU rendering
+      const MAX_SPLATS = 12;
+      const splats = [];
+      function pushSplat(x, y, vx, vy, radius, strength) {
+        if (splats.length >= MAX_SPLATS) splats.shift();
+        splats.push({ x: x, y: y, vx: vx, vy: vy, r: radius, s: strength });
+      }
+
+      const gl = canvas.getContext("webgl", { alpha: false, antialias: false, preserveDrawingBuffer: false });
+
+      if (!gl) {
+        // Clean Canvas2D fallback if WebGL is unavailable
+        const ctx = canvas.getContext("2d", { alpha: false });
+        let width = 1, height = 1, dpr = 1, rafId = null, lastTs = 0;
+        const vortices = [];
+
+        function resize2d() {
+          dpr = Math.min(window.devicePixelRatio || 1, lowPower ? 1.25 : 2);
+          width = Math.max(1, window.innerWidth);
+          height = Math.max(1, window.innerHeight);
+          canvas.width = Math.floor(width * dpr);
+          canvas.height = Math.floor(height * dpr);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+        window.addEventListener("resize", resize2d);
+        resize2d();
+
+        function render2d(ts) {
+          if (!visible) { rafId = null; return; }
+          rafId = requestAnimationFrame(render2d);
+          const targetFps = lowPower ? Math.min(baseFps, 30) : baseFps;
+          if (lastTs && ts - lastTs < (1000 / Math.max(1, targetFps)) * 0.9) return;
+          const dt = lastTs ? Math.min(ts - lastTs, 50) : 16.67;
+          lastTs = ts;
+          const dtSec = dt * 0.001;
+
+          while (splats.length > 0) {
+            const sp = splats.shift();
+            vortices.push({ x: sp.x * width, y: sp.y * height, vx: sp.vx * 180, vy: sp.vy * 180, r: sp.r * Math.min(width, height), life: 1.0 });
+          }
+
+          ctx.fillStyle = "#030305";
+          ctx.fillRect(0, 0, width, height);
+
+          ctx.save();
+          ctx.globalCompositeOperation = "lighter";
+          for (let i = vortices.length - 1; i >= 0; i--) {
+            const v = vortices[i];
+            v.life -= dtSec * props.revealDecay;
+            if (v.life <= 0) { vortices.splice(i, 1); continue; }
+            v.x += v.vx * dtSec;
+            v.y += v.vy * dtSec;
+            v.vx *= Math.exp(-dtSec * 2.2);
+            v.vy *= Math.exp(-dtSec * 2.2);
+            const g = ctx.createRadialGradient(v.x, v.y, 4, v.x, v.y, v.r);
+            g.addColorStop(0, "rgba(34, 211, 238, " + (0.35 * v.life).toFixed(3) + ")");
+            g.addColorStop(0.45, "rgba(124, 58, 237, " + (0.28 * v.life).toFixed(3) + ")");
+            g.addColorStop(0.75, "rgba(251, 191, 36, " + (0.18 * v.life).toFixed(3) + ")");
+            g.addColorStop(1, "rgba(0,0,0,0)");
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(v.x, v.y, v.r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        bridge.onVisibilityChange(function (v) {
+          visible = !!v;
+          if (visible && !rafId) { lastTs = 0; rafId = requestAnimationFrame(render2d); }
+          else if (!visible && rafId) { cancelAnimationFrame(rafId); rafId = null; }
+        });
+        bridge.onPointer(function (p) {
+          if (!p) return;
+          const nx = typeof p.x === "number" ? p.x : pointer.x;
+          const ny = typeof p.y === "number" ? p.y : pointer.y;
+          if (p.phase === "move" || p.phase === "down") {
+            pushSplat(nx, ny, (nx - pointer.lastX) * props.swirlStrength, (ny - pointer.lastY) * props.swirlStrength, 0.14, 1.0);
+          }
+          pointer.lastX = nx; pointer.lastY = ny; pointer.x = nx; pointer.y = ny;
+        });
+        bridge.onPowerChange(function (pw) {
+          lowPower = !!(pw && (pw.isPowerSaveMode || (pw.thermalStatus && pw.thermalStatus !== "nominal")));
+          resize2d();
+        });
+        bridge.onPropertiesChange(applyProperties);
+        if (visible) rafId = requestAnimationFrame(render2d);
+        return;
+      }
+
+      // ---- WebGL Ping-Pong Fluid Advection + Obsidian Metallic Shader ----
+      const VERT_SRC = `
+        attribute vec2 aPos;
+        varying vec2 vUv;
+        void main() {
+          vUv = aPos * 0.5 + 0.5;
+          gl_Position = vec4(aPos, 0.0, 1.0);
+        }
+      `;
+
+      // Simulation pass: advects RGBA8 field (R=velX, G=velY, B=revealMask, A=swirlCurl)
+      const SIM_FRAG_SRC = `
+        precision highp float;
+        varying vec2 vUv;
+        uniform sampler2D uPrev;
+        uniform vec2 uTexel;
+        uniform float uDt;
+        uniform float uDecay;
+        uniform float uSwirl;
+        uniform vec2 uGyro;
+        uniform vec4 uSplatPos;   // xy=pos, zw=vel
+        uniform vec2 uSplatMeta;  // x=radius, y=active(0 or 1)
+
+        void main() {
+          vec4 cur = texture2D(uPrev, vUv);
+          vec2 vel = (cur.rg - 0.5) * 2.0;
+
+          // Backtrace advection with gentle gyro drift
+          vec2 backUv = clamp(vUv - (vel * 0.016 + uGyro * 0.0012) * uDt * 60.0, uTexel, 1.0 - uTexel);
+          vec4 adv = texture2D(uPrev, backUv);
+
+          // Neighborhood Laplacian smoothing for watery fluid flow
+          vec4 n0 = texture2D(uPrev, clamp(backUv + vec2(uTexel.x, 0.0), 0.0, 1.0));
+          vec4 n1 = texture2D(uPrev, clamp(backUv - vec2(uTexel.x, 0.0), 0.0, 1.0));
+          vec4 n2 = texture2D(uPrev, clamp(backUv + vec2(0.0, uTexel.y), 0.0, 1.0));
+          vec4 n3 = texture2D(uPrev, clamp(backUv - vec2(0.0, uTexel.y), 0.0, 1.0));
+          vec4 blurred = mix(adv, (n0 + n1 + n2 + n3) * 0.25, 0.22);
+
+          vec2 nextVel = (blurred.rg - 0.5) * 2.0 * exp(-uDt * (1.5 + uDecay * 1.1));
+          float nextReveal = blurred.b * exp(-uDt * uDecay * 0.85);
+          float nextCurl = blurred.a * exp(-uDt * uDecay * 0.75);
+
+          if (uSplatMeta.y > 0.5) {
+            vec2 d = vUv - uSplatPos.xy;
+            float distSq = dot(d, d);
+            float rad = max(0.0005, uSplatMeta.x * uSplatMeta.x);
+            float falloff = exp(-distSq / rad);
+            vec2 tangent = vec2(-d.y, d.x) * (4.5 * uSwirl);
+            nextVel += (uSplatPos.zw * (2.6 * uSwirl) + tangent) * falloff;
+            nextReveal = clamp(nextReveal + falloff * 0.88, 0.0, 1.0);
+            nextCurl = clamp(nextCurl + falloff * 0.75, 0.0, 1.0);
+          }
+
+          nextVel = clamp(nextVel, -1.0, 1.0);
+          gl_FragColor = vec4(nextVel * 0.5 + 0.5, clamp(nextReveal, 0.0, 1.0), clamp(nextCurl, 0.0, 1.0));
+        }
+      `;
+
+      // Render pass: obsidian resting surface + iridescent marbled cobalt/cyan/violet/magenta/peach-gold fluid + specular droplets
+      const RENDER_FRAG_SRC = `
+        precision highp float;
+        varying vec2 vUv;
+        uniform sampler2D uField;
+        uniform vec2 uRes;
+        uniform vec2 uTexel;
+        uniform float uTime;
+        uniform float uSheen;
+        uniform float uDroplets;
+        uniform float uPalette; // 0=reference, 1=obsidianGold, 2=monochrome
+        uniform float uQuality; // 1.0=high, 0.0=lowPower
+        uniform vec2 uGyro;
+
+        float hash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+
+        float noise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
+            mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        float fbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.5;
+          mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+          int octaves = uQuality > 0.5 ? 4 : 2;
+          for (int i = 0; i < 4; i++) {
+            if (i >= octaves) break;
+            v += a * noise(p);
+            p = rot * p * 2.02 + vec2(1.7, 9.2);
+            a *= 0.5;
+          }
+          return v;
+        }
+
+        vec3 paletteReference(float t) {
+          vec3 cobalt = vec3(0.09, 0.28, 0.86);
+          vec3 cyan = vec3(0.12, 0.83, 0.94);
+          vec3 violet = vec3(0.49, 0.23, 0.93);
+          vec3 magenta = vec3(0.91, 0.42, 0.88);
+          vec3 peachGold = vec3(0.98, 0.75, 0.45);
+          float x = fract(t) * 5.0;
+          if (x < 1.0) return mix(cobalt, cyan, x);
+          if (x < 2.0) return mix(cyan, violet, x - 1.0);
+          if (x < 3.0) return mix(violet, magenta, x - 2.0);
+          if (x < 4.0) return mix(magenta, peachGold, x - 3.0);
+          return mix(peachGold, cobalt, x - 4.0);
+        }
+
+        vec3 paletteGold(float t) {
+          vec3 obs = vec3(0.06, 0.06, 0.08);
+          vec3 bronze = vec3(0.55, 0.36, 0.16);
+          vec3 gold = vec3(0.96, 0.78, 0.42);
+          vec3 pearl = vec3(0.98, 0.92, 0.82);
+          float x = fract(t) * 4.0;
+          if (x < 1.0) return mix(obs, bronze, x);
+          if (x < 2.0) return mix(bronze, gold, x - 1.0);
+          if (x < 3.0) return mix(gold, pearl, x - 2.0);
+          return mix(pearl, obs, x - 3.0);
+        }
+
+        vec3 paletteMono(float t) {
+          vec3 a = vec3(0.08, 0.09, 0.12);
+          vec3 b = vec3(0.45, 0.50, 0.58);
+          vec3 c = vec3(0.88, 0.92, 0.98);
+          float x = fract(t) * 3.0;
+          if (x < 1.0) return mix(a, b, x);
+          if (x < 2.0) return mix(b, c, x - 1.0);
+          return mix(c, a, x - 2.0);
+        }
+
+        vec3 samplePalette(float t) {
+          if (uPalette > 1.5) return paletteMono(t);
+          if (uPalette > 0.5) return paletteGold(t);
+          return paletteReference(t);
+        }
+
+        void main() {
+          vec2 aspect = vec2(uRes.x / max(1.0, uRes.y), 1.0);
+          vec4 field = texture2D(uField, vUv);
+          vec2 vel = (field.rg - 0.5) * 2.0;
+          float reveal = field.b;
+          float curl = field.a;
+
+          // Height gradient from reveal field for metallic normal mapping
+          float hL = texture2D(uField, vUv - vec2(uTexel.x, 0.0)).b;
+          float hR = texture2D(uField, vUv + vec2(uTexel.x, 0.0)).b;
+          float hD = texture2D(uField, vUv - vec2(0.0, uTexel.y)).b;
+          float hU = texture2D(uField, vUv + vec2(0.0, uTexel.y)).b;
+
+          // Subtle resting obsidian surface ripple
+          vec2 baseUv = (vUv - 0.5) * aspect * 2.6 + uGyro * 0.25;
+          float idleDrift = fbm(baseUv + vec2(uTime * 0.04, -uTime * 0.03));
+          float idleGradX = fbm(baseUv + vec2(0.04, 0.0) + uTime * 0.04) - idleDrift;
+          float idleGradY = fbm(baseUv + vec2(0.0, 0.04) - uTime * 0.03) - idleDrift;
+
+          vec3 normal = normalize(vec3(
+            (hL - hR) * 3.8 + idleGradX * 0.65 - vel.x * 0.5,
+            (hD - hU) * 3.8 + idleGradY * 0.65 - vel.y * 0.5,
+            0.38
+          ));
+
+          // Domain-warped marbling filaments
+          vec2 warp = baseUv + vel * 1.45 + vec2(idleDrift * 0.75);
+          float q = fbm(warp + vec2(uTime * 0.08, curl * 1.4));
+          float r = fbm(warp + 2.4 * vec2(q) + vec2(1.7, 9.2) - uTime * 0.06);
+          float marble = fbm(warp + 2.1 * vec2(r));
+
+          // Crisp filament ridges
+          float filament = pow(1.0 - abs(sin(marble * 9.0 + curl * 4.0)), 3.2);
+          vec3 fluidColor = samplePalette(marble * 1.35 + curl * 0.45 + uTime * 0.03);
+          fluidColor *= (0.65 + 0.85 * filament);
+
+          // Obsidian resting surface: pure deep black with faint metallic rim drift
+          vec3 obsidian = vec3(0.012, 0.013, 0.018);
+          vec3 lightDir = normalize(vec3(0.45 + uGyro.x * 0.6, 0.55 - uGyro.y * 0.6, 0.72));
+          vec3 viewDir = vec3(0.0, 0.0, 1.0);
+          vec3 halfVec = normalize(lightDir + viewDir);
+          float spec = pow(max(0.0, dot(normal, halfVec)), 36.0) * uSheen;
+          float fresnel = pow(1.0 - max(0.0, dot(normal, viewDir)), 3.0) * uSheen;
+
+          vec3 idleColor = obsidian + vec3(0.07, 0.09, 0.14) * fresnel * 0.45 + vec3(0.32, 0.36, 0.46) * spec * 0.18;
+
+          // Blend revealed iridescent metallic fluid over obsidian surface
+          float mask = smoothstep(0.04, 0.68, reveal);
+          vec3 color = mix(idleColor, fluidColor, mask);
+
+          // Glossy metallic specular highlight on disturbed mercury edges
+          color += (vec3(0.72, 0.86, 1.0) * 0.55 + fluidColor * 0.6) * spec * (0.25 + 1.15 * mask);
+          color += fluidColor * fresnel * mask * 0.45;
+
+          // Tiny glossy micro-droplets along swirl wakes
+          if (uDroplets > 0.02 && mask > 0.05) {
+            vec2 dropUv = (vUv * aspect * 42.0) + vel * 3.5;
+            vec2 cell = floor(dropUv);
+            vec2 f = fract(dropUv) - 0.5;
+            float rnd = hash(cell);
+            if (rnd > (1.0 - 0.22 * uDroplets)) {
+              float d = length(f - (vec2(hash(cell + 3.1), hash(cell + 7.7)) - 0.5) * 0.45);
+              float dropMask = smoothstep(0.16, 0.04, d) * mask;
+              float dropSpec = smoothstep(0.09, 0.01, length(f - vec2(-0.04, 0.04))) * dropMask;
+              color += (fluidColor * 0.5 + vec3(0.95)) * dropSpec * 0.85 * uSheen;
+            }
+          }
+
+          gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+        }
+      `;
+
+      function compileShader(type, src) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+          throw new Error(gl.getShaderInfoLog(s) || "Shader compile error");
+        }
+        return s;
+      }
+
+      function createProgram(vsSrc, fsSrc) {
+        const p = gl.createProgram();
+        gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vsSrc));
+        gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fsSrc));
+        gl.linkProgram(p);
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+          throw new Error(gl.getProgramInfoLog(p) || "Program link error");
+        }
+        return p;
+      }
+
+      const simProg = createProgram(VERT_SRC, SIM_FRAG_SRC);
+      const renderProg = createProgram(VERT_SRC, RENDER_FRAG_SRC);
+
+      const quadBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+
+      function createFbo(w, h) {
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
+        const fbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+
+        // Initialize to neutral velocity (0.5, 0.5) and zero reveal/curl (0.0, 0.0)
+        gl.clearColor(0.5, 0.5, 0.0, 0.0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return { tex: tex, fbo: fbo, w: w, h: h };
+      }
+
+      let width = 1, height = 1, dpr = 1;
+      let fboA = null, fboB = null, simW = 256, simH = 256;
+
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, lowPower ? 1.0 : 2.0);
+        width = Math.max(1, window.innerWidth);
+        height = Math.max(1, window.innerHeight);
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+
+        const targetSim = lowPower ? 160 : 256;
+        const aspect = width / height;
+        simW = aspect >= 1 ? Math.round(targetSim * aspect) : targetSim;
+        simH = aspect >= 1 ? targetSim : Math.round(targetSim / aspect);
+        simW = Math.max(64, Math.min(512, simW));
+        simH = Math.max(64, Math.min(512, simH));
+
+        if (fboA) { gl.deleteTexture(fboA.tex); gl.deleteFramebuffer(fboA.fbo); }
+        if (fboB) { gl.deleteTexture(fboB.tex); gl.deleteFramebuffer(fboB.fbo); }
+        fboA = createFbo(simW, simH);
+        fboB = createFbo(simW, simH);
+      }
+      window.addEventListener("resize", resize);
+      resize();
+
+      function bindQuad(prog) {
+        const loc = gl.getAttribLocation(prog, "aPos");
+        gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      }
+
+      let rafId = null, lastTs = 0;
+
+      function render(ts) {
+        if (!visible) { rafId = null; return; }
+        rafId = requestAnimationFrame(render);
+
+        const targetFps = lowPower ? Math.min(baseFps, 30) : baseFps;
+        if (lastTs && ts - lastTs < (1000 / Math.max(1, targetFps)) * 0.9) return;
+        const dt = lastTs ? Math.min(ts - lastTs, 50) : 16.67;
+        lastTs = ts;
+        const dtSec = dt * 0.001;
+        const t = ts * 0.001;
+
+        gyroSmooth.x += (gyro.x - gyroSmooth.x) * Math.min(1, dtSec * 6.0);
+        gyroSmooth.y += (gyro.y - gyroSmooth.y) * Math.min(1, dtSec * 6.0);
+
+        // Step simulation pass (process queued splats or decay step)
+        const splat = splats.length > 0 ? splats.shift() : null;
+        gl.useProgram(simProg);
+        bindQuad(simProg);
+        gl.viewport(0, 0, simW, simH);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fboB.fbo);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, fboA.tex);
+        gl.uniform1i(gl.getUniformLocation(simProg, "uPrev"), 0);
+        gl.uniform2f(gl.getUniformLocation(simProg, "uTexel"), 1.0 / simW, 1.0 / simH);
+        gl.uniform1f(gl.getUniformLocation(simProg, "uDt"), dtSec);
+        gl.uniform1f(gl.getUniformLocation(simProg, "uDecay"), props.revealDecay);
+        gl.uniform1f(gl.getUniformLocation(simProg, "uSwirl"), props.swirlStrength);
+        gl.uniform2f(gl.getUniformLocation(simProg, "uGyro"), gyroSmooth.x, gyroSmooth.y);
+        if (splat) {
+          gl.uniform4f(gl.getUniformLocation(simProg, "uSplatPos"), splat.x, 1.0 - splat.y, splat.vx, -splat.vy);
+          gl.uniform2f(gl.getUniformLocation(simProg, "uSplatMeta"), splat.r, 1.0);
+        } else {
+          gl.uniform4f(gl.getUniformLocation(simProg, "uSplatPos"), 0.5, 0.5, 0.0, 0.0);
+          gl.uniform2f(gl.getUniformLocation(simProg, "uSplatMeta"), 0.1, 0.0);
+        }
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+        // Swap FBOs
+        const tmp = fboA; fboA = fboB; fboB = tmp;
+
+        // Render pass to screen
+        const palIndex = props.paletteLock === "obsidianGold" ? 1.0 : (props.paletteLock === "monochrome" ? 2.0 : 0.0);
+        gl.useProgram(renderProg);
+        bindQuad(renderProg);
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, fboA.tex);
+        gl.uniform1i(gl.getUniformLocation(renderProg, "uField"), 0);
+        gl.uniform2f(gl.getUniformLocation(renderProg, "uRes"), canvas.width, canvas.height);
+        gl.uniform2f(gl.getUniformLocation(renderProg, "uTexel"), 1.0 / simW, 1.0 / simH);
+        gl.uniform1f(gl.getUniformLocation(renderProg, "uTime"), t);
+        gl.uniform1f(gl.getUniformLocation(renderProg, "uSheen"), props.metallicSheen);
+        gl.uniform1f(gl.getUniformLocation(renderProg, "uDroplets"), props.dropletDensity);
+        gl.uniform1f(gl.getUniformLocation(renderProg, "uPalette"), palIndex);
+        gl.uniform1f(gl.getUniformLocation(renderProg, "uQuality"), lowPower ? 0.0 : 1.0);
+        gl.uniform2f(gl.getUniformLocation(renderProg, "uGyro"), gyroSmooth.x, gyroSmooth.y);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+
+      bridge.onVisibilityChange(function (v) {
+        visible = !!v;
+        if (visible && !rafId) { lastTs = 0; rafId = requestAnimationFrame(render); }
+        else if (!visible && rafId) { cancelAnimationFrame(rafId); rafId = null; }
+      });
+
+      bridge.onPointer(function (p) {
+        if (!p) return;
+        const nx = typeof p.x === "number" ? p.x : pointer.x;
+        const ny = typeof p.y === "number" ? p.y : pointer.y;
+        if (p.phase === "down") {
+          pointer.active = true;
+          pointer.lastX = nx;
+          pointer.lastY = ny;
+          pushSplat(nx, ny, 0.02, -0.02, 0.10, 0.8);
+        } else if (p.phase === "move") {
+          const dx = nx - pointer.lastX;
+          const dy = ny - pointer.lastY;
+          if (Math.hypot(dx, dy) > 0.002) {
+            pushSplat(nx, ny, Math.max(-0.2, Math.min(0.2, dx * 6.0)), Math.max(-0.2, Math.min(0.2, dy * 6.0)), 0.11, 1.0);
+          }
+          pointer.lastX = nx;
+          pointer.lastY = ny;
+        } else if (p.phase === "up") {
+          pointer.active = false;
+        }
+        pointer.x = nx;
+        pointer.y = ny;
+      });
+
+      bridge.onGyro(function (g) {
+        if (!g) return;
+        if (typeof g.x === "number") gyro.x = g.x;
+        if (typeof g.y === "number") gyro.y = g.y;
+      });
+
+      bridge.onThemeChange(function (d) {
+        darkMode = !!d;
+      });
+
+      bridge.onPowerChange(function (pw) {
+        const nextLow = !!(pw && (pw.isPowerSaveMode || (pw.thermalStatus && pw.thermalStatus !== "nominal")));
+        if (nextLow !== lowPower) {
+          lowPower = nextLow;
+          resize();
+        }
+      });
+
+      bridge.onPropertiesChange(applyProperties);
+
+      if (visible) rafId = requestAnimationFrame(render);
+    })();
+  </script>
+</body>
+</html>

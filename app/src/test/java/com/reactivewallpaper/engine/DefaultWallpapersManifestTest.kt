@@ -9,8 +9,8 @@ import java.nio.charset.StandardCharsets
 class DefaultWallpapersManifestTest {
 
     @Test
-    fun `all 7 built-in wallpaper ids are registered`() {
-        assertEquals(7, WallpaperRepository.ALL_BUILTIN_IDS.size)
+    fun `all 8 built-in wallpaper ids are registered`() {
+        assertEquals(8, WallpaperRepository.ALL_BUILTIN_IDS.size)
         assertTrue(WallpaperRepository.BUILTIN_DEMO_ID in WallpaperRepository.ALL_BUILTIN_IDS)
         assertTrue("kintsugi-tide" in WallpaperRepository.ALL_BUILTIN_IDS)
         assertTrue("cymatic-cathedral" in WallpaperRepository.ALL_BUILTIN_IDS)
@@ -18,10 +18,11 @@ class DefaultWallpapersManifestTest {
         assertTrue("monsoon-lanterns" in WallpaperRepository.ALL_BUILTIN_IDS)
         assertTrue("chronicle-oscilloscope" in WallpaperRepository.ALL_BUILTIN_IDS)
         assertTrue("aether-ferrofluid" in WallpaperRepository.ALL_BUILTIN_IDS)
+        assertTrue("obsidian-mercury" in WallpaperRepository.ALL_BUILTIN_IDS)
     }
 
     @Test
-    fun `all 6 flagship default manifests in assets parse cleanly`() {
+    fun `all 7 flagship default manifests in assets parse cleanly`() {
         val assetRoot = listOf(
             File("src/main/assets/defaults"),
             File("app/src/main/assets/defaults")
